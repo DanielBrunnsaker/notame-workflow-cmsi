@@ -90,34 +90,16 @@ clamp_nonpositive <- function(se, context = "") {
   se
 }
 
-# Repairs combat_correct()'s output when ComBat() returns non-finite
-# (NaN/Inf) values for some feature(s) without itself erroring -- most
-# plausibly from degenerate empirical-Bayes shrinkage on a thin/small batch,
-# or a near-zero-variance feature in one batch that still slips past
-# MIN_BATCH_DETECTION's >=1-per-batch guard. Flooring these toward near-LoD
-# (clamp_nonpositive()'s usual treatment) would be the wrong response here --
-# that floor is calibrated for drift-correction-style small negative
-# overshoot on already-low-intensity features, not for a numerical blow-up
-# that carries no relationship to a feature's actual abundance (a
-# near-zero-variance feature, the usual trigger, is if anything MORE likely
-# to be a highly-expressed, tightly-regulated one). It can also silently
-# game the comparison: flooring a feature to the same constant in every
-# batch collapses its between-batch variance to ~0, making PERMANOVA/D-ratio
-# look artificially excellent for a feature ComBat didn't actually fix.
-#
-# Instead, revert exactly those rows to `log_mat` -- the drift-corrected (if
-# any), already-clamped, log2-scale matrix ComBat was given as input (see
-# clamp_nonpositive(..., "before log2") in run_correction(), which runs
-# before log_mat is ever formed, so it's guaranteed strictly positive/finite
-# regardless of what drift correction produced). That feature keeps
-# whatever drift correction gave it but receives no batch correction --
-# equivalent to how ComBat's own built-in zero-variance exclusion already
-# treats a feature it can't handle, just applied one step further down for
-# a failure mode that guard doesn't catch.
-# Returns list(mat=, n_reverted=, reverted_features=) rather than just the
-# matrix, so callers can log exactly what happened (combat_correct() folds
-# this into the per-candidate row it writes to combat_selection.csv) instead
-# of this only ever being visible as a console message.
+# ComBat can return NaN/Inf for a feature without erroring (degenerate
+# empirical-Bayes shrinkage on a thin batch, or near-zero variance in one
+# batch). Flooring those like clamp_nonpositive() does would be wrong -- the
+# value has no relation to the feature's abundance, and flooring it to one
+# constant in every batch would make its batch effect look perfectly removed.
+# Instead those rows revert to `log_mat` (ComBat's input: drift-corrected,
+# clamped, log2), i.e. the feature keeps its drift correction but gets no
+# batch correction -- the same thing ComBat does for zero-variance features.
+# Returns list(mat=, n_reverted=, reverted_features=) so the caller can log it
+# (combat_selection.csv, n_values_reverted in the summary).
 revert_nonfinite_combat <- function(corrected, log_mat, mean_only, par_prior) {
   bad <- apply(corrected, 1, function(x) any(!is.finite(x)))
   n_bad <- sum(bad)
@@ -147,18 +129,14 @@ revert_nonfinite_combat <- function(corrected, log_mat, mean_only, par_prior) {
 # scale, as at every call site below). Returns the corrected log2-scale
 # matrix -- callers keep doing their own 2^... back-transform afterward.
 #
-# The returned matrix also carries a "batch_log" attribute: a data.frame,
-# one row per (mean_only, par_prior) candidate actually tried (so the full
-# search is visible, not just the winner), with columns mean_only, par_prior,
-# status ("ok" / "fit_failed" / "no_ltqc_fallback"), ltqc_dratio, selected,
-# n_reverted, reverted_features. run_correction() reads this off before the
-# matrix is written into `combined`'s assay (which would otherwise drop it)
-# and passes it through as part of its own return value so notame-workflow.r
-# can write it to combat_selection.csv and fold n_reverted into the per-method
-# summary row -- the same persisted-record pattern auto_drift_selection.csv
-# already uses for drift correction's analogous per-batch/per-candidate
-# search, extended to cover ComBat's own parameter search, which previously
-# had no file record at all (console message() only).
+# The returned matrix carries a "batch_log" attribute: one row per
+# (mean_only, par_prior) candidate tried, with status ("ok" / "fit_failed" /
+# "no_ltqc_fallback"), ltqc_dratio, selected, n_reverted, reverted_features.
+# run_correction() passes it on and notame-workflow.r writes it to
+# combat_selection.csv.
+#
+# Note: "auto" uses ltQC to choose, so this recipe's ltQC metrics are flagged
+# ltqc_used_in_selection in method_comparison.csv.
 combat_correct <- function(combined, mean_only = "auto", par_prior = "auto", obs_mask = NULL) {
   suppressPackageStartupMessages(library(sva))
   # as.character() first: colData's Batch column can be a factor carrying
@@ -266,24 +244,12 @@ combat_correct <- function(combined, mean_only = "auto", par_prior = "auto", obs
 # capture, at the cost of being less interpretable than ComBat's simple
 # per-batch shift.
 #
-# mod == mod0 == ~1 (intercept only) for the estimation step -- NOT ~Batch.
-# An earlier version of this function used mod = mod0 = model.matrix(~Batch),
-# on the theory that this would make the estimated surrogate variables
-# represent only structure *beyond* Batch. In practice that's a degenerate
-# input to sva(): mod and mod0 identical but non-trivial makes every
-# per-feature F-test sva() runs internally compare a model against itself
-# (0 residual degrees of freedom for the "variable of interest" term),
-# producing NaN p-values for every feature -- which is what was actually
-# causing the "'x' contains missing values" failure during sva()'s iterative
-# reweighting (not, as first suspected, non-finite values in the data
-# matrix itself; see clamp_nonpositive() calls elsewhere in this file, which
-# fixed a real but different latent-NaN risk and should stay). mod = mod0 = ~1
-# is sva()'s own documented recipe for "no known variable of interest, no
-# known covariates to protect during estimation" -- it may end up
-# re-discovering batch-like structure as one of its own surrogate variables,
-# which is fine: known Batch is still regressed out explicitly and
-# separately at the removeBatchEffect() step below regardless of what sva()
-# found, so nothing depends on mod excluding it.
+# Estimation uses mod = mod0 = ~1 (intercept only), sva()'s documented recipe
+# for "no variable of interest, no covariates to protect". (mod = mod0 = ~Batch
+# is degenerate: every internal F-test compares a model with itself and gives
+# NaN p-values, which crashes sva().) The surrogate variables may rediscover
+# batch-like structure; that's fine, since known Batch is regressed out
+# explicitly at the removeBatchEffect() step anyway.
 #
 # n_sv = NULL auto-estimates the surrogate variable count via
 # sva::num.sv(..., method = "be") (Buja-Eyuboglu permutation test, the
@@ -400,7 +366,7 @@ BATCH_METHOD_REGISTRY <- list(
                     t_grid = p$waveica_v1_t, k_grid = p$waveica_v1_k, t2 = p$waveica_v1_t2,
                     eval_group = p$waveica_v1_eval_group, obs_mask = p$obs_mask)),
   pmp_qcrsc = list(kind = "atomic", fn = function(data, p) correct_pmp_qcrsc(data)),
-  serrf     = list(kind = "atomic", fn = function(data, p) correct_serrf(data, num = p$serrf_num_eff))
+  serrf     = list(kind = "atomic", fn = function(data, p) correct_serrf(data, num = p$serrf_num_eff, n_cores = p$n_cores))
 )
 
 # Generic correction-method runner: dispatches the drift step via
@@ -429,7 +395,10 @@ run_correction <- function(data, drift_method = "none", basis = "none",
         sample_spline_spars = params$auto_sample_spline_spars,
         min_qc_per_batch = params$auto_min_qc_per_batch,
         min_ltqc_validate = params$auto_min_ltqc_validate,
-        min_cv_obs = params$auto_min_cv_obs)
+        min_cv_obs = params$auto_min_cv_obs,
+        sample_min_obs = params$drift_sample_min_obs,
+        min_improvement = params$auto_min_improvement,
+        min_qc_coverage = params$min_qc_coverage)
     drift_log <- auto_result$log
     combined <- merge_notame_sets(auto_result$batches, merge = "samples")
   } else {
@@ -689,7 +658,12 @@ correct_batchcorr <- function(data,
       NULL
     })
 
-    if (!is.null(bc)) batch_corrObjs[[b]] <- bc
+    # A failed batch would otherwise be silently dropped from the output.
+    if (is.null(bc))
+      stop("batchCorr drift correction failed for batch ", b, " (", sum(bmeta$QC == "QC"),
+           " QC sample(s)); batchcorr needs usable QC in every batch. ",
+           "Use a recipe that tolerates QC-poor batches (e.g. loess:hybrid:combat).")
+    batch_corrObjs[[b]] <- bc
   }
 
   if (length(batch_corrObjs) == 0) stop("correctDrift failed for all batches")
@@ -715,9 +689,8 @@ correct_batchcorr <- function(data,
     b_idx        <- b_idx[order(meta[b_idx, "Injection_order"])]
     peakTableOrg <- mat[b_idx, , drop = FALSE]
 
-    # TestFeatsCorr/TestFeatsFinal's row coverage isn't confirmed against
-    # package docs offline — flag loudly rather than silently dropping
-    # samples (e.g. if it only covers "Test"/non-QC rows, not QC).
+    # TestFeatsCorr/TestFeatsFinal's row coverage isn't documented -- warn
+    # loudly rather than silently dropping samples if any are missing.
     missing_samples <- setdiff(rownames(peakTableOrg), rownames(peak_corr))
     if (length(missing_samples) > 0)
       message("  WARNING: ", length(missing_samples), " sample(s) from batch ", b,
@@ -1053,33 +1026,16 @@ correct_waveica <- function(data, alpha = 0.05, cutoff = 0.10, K = NA_real_, wf 
 # batch labels are known and reliable, since it tests ICA components against
 # the real grouping variable instead of a continuous stand-in for it.
 #
-# Defaults below (wf, K, t, t2, alpha) are the package's own defaults, not
-# tuned for this pipeline -- there was no way to verify or tune this wrapper
-# offline (the package isn't installed anywhere this session had access to,
-# unlike WaveICA2.0/CordBat), so treat this method's first real run as
-# genuinely first-run, not just "should work like the others already tested."
+# Defaults (wf, K, t, t2, alpha) are the package's own, not tuned for this
+# pipeline. `group` (a biological group protected from removal via `t2`) is
+# not exposed: the notame format here has no biological-group column.
+# WaveICA v1's `alpha` is the same kind of parameter as WaveICA2.0's (an ICA
+# spatial/temporal independence trade-off); it's a separate setting
+# (WAVEICA_V1_ALPHA) only because the packages are tuned separately.
 #
-# `group` (optional biological comparison group, protected from removal via
-# `t2`) is intentionally not exposed here -- this pipeline's notame format
-# has no biological-group column to supply it from. Left as the package's
-# own default (NULL); add a parameter for it later if that data becomes
-# available.
-#
-# Note: this function's `alpha` (0-1, trade-off between sample-wise and
-# variable-wise independence in the ICA step) turns out to be the same KIND
-# of parameter as WaveICA2.0's own `alpha` (see select_waveica_params()'s
-# documentation -- both packages' alpha is an ICA spatial/temporal
-# independence trade-off, not a significance/flagging threshold; an earlier
-# version of this comment claimed they were unrelated, which was wrong, based
-# on a mis-reading of WaveICA2.0's own parameter that has since been
-# corrected against its actual source). Still kept as WAVEICA_V1_ALPHA
-# (distinct from WAVEICA_ALPHA) in notame-workflow.r since they're separate
-# packages with separately-tuned defaults, not because the concept differs.
-# Runs one WaveICA() (v1) call and returns the corrected raw-scale matrix
-# (samples transposed back to features x samples, to match this pipeline's
-# assay convention). NA in k means "auto" (2 x n_batches, same convention as
-# WaveICA2.0's K -- not something the original package defines itself, kept
-# here purely for grid-search parity) -- resolved here, not by the caller.
+# run_waveica_v1_once(): one WaveICA() call, returning the corrected raw-scale
+# matrix (features x samples). NA in k means "auto" (2 x n_batches, kept for
+# parity with WAVEICA_K; not a package default).
 run_waveica_v1_once <- function(data, alpha, t, k, t2, wf) {
   k_eff <- if (is.na(k)) length(unique(colData(data)$Batch)) * 2 else k
   # Same data-ordering contract as WaveICA_2.0() (see run_waveica_once()'s
@@ -1117,10 +1073,8 @@ run_waveica_v1_once <- function(data, alpha, t, k, t2, wf) {
 # this pipeline doesn't supply (always NULL here), so it has no effect on the
 # result and isn't worth a grid dimension.
 #
-# Unlike WaveICA2.0, WaveICA (v1)'s own normFact()/stICA implementation has
-# no internal parallel::mclapply() call (verified against source) -- so,
-# unlike select_waveica_params(), candidates here don't need mc.cores pinned
-# inside each outer foreach worker.
+# Unlike WaveICA2.0, WaveICA (v1) has no internal mclapply(), so candidates
+# here don't need mc.cores pinned inside each foreach worker.
 select_waveica_v1_params <- function(data, alpha_grid, t_grid, k_grid, t2, wf, eval_group = "ltQC",
                                       obs_mask = NULL) {
   suppressPackageStartupMessages(library(foreach))
@@ -1199,18 +1153,11 @@ select_waveica_v1_params <- function(data, alpha_grid, t_grid, k_grid, t2, wf, e
 # clamp/log2/2^ wrapping -- WaveICA (v1), like WaveICA2.0, operates directly
 # on raw intensity scale by design (see WaveICA.R upstream).
 #
-# waveica_v1 was originally classified "atomic" (forced drift=none) on the
-# same reasoning as WaveICA2.0 -- but unlike WaveICA2.0, WaveICA (v1) has no
-# mechanism of its own for injection-order/drift effects at all: its WaveICA()
-# signature doesn't take injection order, and its component-removal test
-# (normFact()'s categorical branch) is a one-way ANOVA on per-batch means,
-# structurally blind to a trend within a batch (confirmed against source, and
-# against a real run where remaining_drift_r was essentially unchanged after
-# correction while remaining_batch_r2 collapsed). So drift=none was silently
-# discarding real drift with no path to remove it. Reclassified to "complete"
-# (like cordbat) so a real drift step can run first -- e.g.
-# loess:hybrid:waveica_v1 -- while none:none:waveica_v1 keeps working exactly
-# as before (drift step is a no-op when drift_method="none").
+# Not "atomic" (unlike WaveICA2.0): WaveICA v1 never sees injection order and
+# its component test is a one-way ANOVA on per-batch means, so it cannot
+# remove within-batch drift itself. Pair it with a drift step (e.g.
+# loess:hybrid:waveica_v1) when drift is present; none:none:waveica_v1 is
+# batch-only correction.
 run_waveica_v1 <- function(combined, wf, alpha_grid, t_grid, k_grid, t2, eval_group,
                             obs_mask = NULL) {
   suppressPackageStartupMessages(library(WaveICA))

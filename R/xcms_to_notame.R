@@ -28,11 +28,15 @@
 #   Batch           <- sample sheet's `batch_plate` column, used as-is (not
 #                      `batch` — a nominal batch can span multiple plates,
 #                      and correction should key off that finer grouping)
-#   Injection_order <- global rank of (batch_plate, injection_order)
+#   Injection_order <- global rank of (batch_plate, injection_order), batches
+#                      in natural order (B2 before B10)
 #   QC              <- sample_type mapped via DEFAULT_XCMS_SAMPLE_TYPE_MAP,
 #                      falling back to "Sample" for anything unrecognized
 #   Original_name   <- sample sheet's `sample_label` column, used as-is
 #   <mode>_Datafile <- sample sheet's `filename` column
+#
+# Optional fill_table_csv (IN_FILL_TABLE): which values XCMS gap-filled; see
+# read_fill_table() below.
 # ─────────────────────────────────────────────────────────────────────────────
 
 DEFAULT_XCMS_SAMPLE_TYPE_MAP <- c(
@@ -48,7 +52,7 @@ DEFAULT_XCMS_SAMPLE_TYPE_MAP <- c(
 )
 
 xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
-                            column, polarity, sample_type_map = NULL) {
+                            column, polarity, sample_type_map = NULL, fill_table_csv = NULL) {
   type_map <- if (is.null(sample_type_map)) DEFAULT_XCMS_SAMPLE_TYPE_MAP else sample_type_map
 
   sheet <- read.xlsx(sample_sheet_xlsx, sheet = 1)
@@ -113,13 +117,14 @@ xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
 
   sheet <- sheet[match(sample_cols, sheet$sample_label), , drop = FALSE]  # align to sample_cols order
 
-  # Global run order: rank by (batch_plate, injection_order), same approach
-  # as msdial_to_notame() — robust whether injection_order is locally- or
-  # globally-scoped in the sheet.
-  injection_order  <- suppressWarnings(as.numeric(sheet$injection_order))
-  ord              <- order(sheet$batch_plate, injection_order)
-  global_run_order <- integer(nrow(sheet))
-  global_run_order[ord] <- seq_along(ord)
+  # Global run order: rank by (batch_plate in natural order, injection_order)
+  # -- see global_run_order() in R/notame_format.R. Robust whether
+  # injection_order is locally- or globally-scoped in the sheet.
+  injection_order <- suppressWarnings(as.numeric(sheet$injection_order))
+  if (any(is.na(injection_order)))
+    stop("sample_sheet has missing/non-numeric injection_order for: ",
+         paste(sheet$sample_label[is.na(injection_order)], collapse = ", "))
+  run_order <- global_run_order(sheet$batch_plate, injection_order)
 
   qc_type       <- ifelse(sheet$sample_type %in% names(type_map), type_map[sheet$sample_type], "Sample")
   original_name <- sheet$sample_label  # unique by construction (checked above)
@@ -130,7 +135,7 @@ xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
   # Assemble notame output layout (shared contract — see R/notame_format.R)
   meta_block <- rbind(
     notame_meta_row("Sample_ID",                    col_ids),
-    notame_meta_row("Injection_order",              global_run_order),
+    notame_meta_row("Injection_order",              run_order),
     notame_meta_row("QC",                           qc_type),
     notame_meta_row("Batch",                        sheet$batch_plate),
     notame_meta_row("Original_name",               original_name),
@@ -184,5 +189,39 @@ xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
   )
   annot_df <- cbind(Feature_ID = feature_ids, ft[, annot_cols, drop = FALSE])
 
-  invisible(list(mode = mode_name, annotations = annot_df))
+  filled <- if (is.null(fill_table_csv)) NULL else
+    read_fill_table(fill_table_csv, ft$feature, sample_cols, feature_ids, col_ids)
+
+  invisible(list(mode = mode_name, annotations = annot_df, filled = filled))
+}
+
+# Optional gap-fill table (IN_FILL_TABLE): a `feature` column plus one
+# TRUE/FALSE column per sample, headed by sample_label (same layout as the
+# abundance part of the feature table). TRUE = the value was gap-filled
+# (integrated afterwards), not detected as a peak. Returned as a logical
+# Feature_ID x Sample_ID matrix. Gap-filled values are kept as measured
+# values; the mask only decides what counts as "detected" in the detection
+# filters (see detected_matrix() in R/qc_metrics.R). Empty or NA cells count
+# as not gap-filled.
+read_fill_table <- function(path, features, sample_labels, feature_ids, sample_ids) {
+  fl <- read.csv(path, check.names = FALSE, stringsAsFactors = FALSE)
+  if (!"feature" %in% colnames(fl)) stop("IN_FILL_TABLE needs a `feature` column: ", path)
+  fl_feat <- as.character(fl$feature)
+  if (anyDuplicated(fl_feat))
+    stop("IN_FILL_TABLE has duplicate feature(s), e.g. ", fl_feat[anyDuplicated(fl_feat)])
+  miss_f <- setdiff(as.character(features), fl_feat)
+  miss_s <- setdiff(sample_labels, colnames(fl))
+  if (length(miss_f) > 0 || length(miss_s) > 0)
+    stop("IN_FILL_TABLE does not match the feature table: ", length(miss_f), " feature(s) and ",
+         length(miss_s), " sample column(s) missing, e.g. ",
+         paste(head(c(miss_f, miss_s), 3), collapse = ", "))
+
+  m <- as.matrix(fl[match(as.character(features), fl_feat), sample_labels, drop = FALSE])
+  v <- as.logical(trimws(m))
+  bad <- is.na(v) & !is.na(m) & trimws(m) != ""
+  if (any(bad))
+    stop("IN_FILL_TABLE has values that are not TRUE/FALSE, e.g. ",
+         paste(head(unique(m[bad]), 3), collapse = ", "))
+  v[is.na(v)] <- FALSE
+  matrix(v, nrow = nrow(m), dimnames = list(feature_ids, sample_ids))
 }

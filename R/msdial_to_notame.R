@@ -14,7 +14,9 @@
 #                      (R/config.R), e.g. "QC" if NAME contains "sQC", "Blank"
 #                      if it contains "SolvBlank", else "Sample". Overridable
 #                      per-project via sample_type_rules (CONFIG_FILE).
-#   Batch           <- first digit(s) after "B" in BATCH  (B1-2W4 -> 1, B3W5 -> 3) - make this more reliable!
+#   Batch           <- the whole BATCH token, as-is (e.g. "B1-2W4")
+#   Original_name   <- BATCH_NAME; if that repeats (e.g. a re-injected sample),
+#                      the injection number is appended to keep it unique
 #   <mode>_Datafile <- full original MSDIAL filename
 # ─────────────────────────────────────────────────────────────────────────────
 msdial_to_notame <- function(in_xlsx, out_xlsx, sample_type_rules = NULL) {
@@ -44,7 +46,7 @@ msdial_to_notame <- function(in_xlsx, out_xlsx, sample_type_rules = NULL) {
     m_pre <- regmatches(fn, regexec(prefix_pat, fn, perl = TRUE))[[1]]
     if (length(m_pre) < 5) {
       message("WARNING: Could not parse filename: ", fn)
-      return(list(batch = NA, column = NA, polarity = NA,
+      return(list(date = NA, batch = NA, column = NA, polarity = NA,
                   is_mse = FALSE, is_ms2 = FALSE, name = fn, injection_order = NA_integer_))
     }
 
@@ -75,7 +77,8 @@ msdial_to_notame <- function(in_xlsx, out_xlsx, sample_type_rules = NULL) {
       }
     }
 
-    list(batch           = m_pre[3],
+    list(date            = m_pre[2],
+         batch           = m_pre[3],
          column          = col_type,
          polarity        = m_pre[5],
          is_mse          = is_mse,
@@ -106,13 +109,22 @@ msdial_to_notame <- function(in_xlsx, out_xlsx, sample_type_rules = NULL) {
 
   # Unique sample IDs derived from the filename.
   # Batch prefix ensures QC sample names (e.g. sQC01) are unique across batches.
+  # A name can still repeat within a batch (a re-injected sample); those get
+  # their injection number appended so output column names stay unique.
   sample_id_unique <- paste0(batch, "_", sample_id)
+  dup <- sample_id_unique %in% sample_id_unique[duplicated(sample_id_unique)]
+  if (any(dup)) {
+    message("NOTE: ", sum(dup), " sample name(s) repeat within a batch (re-injections?) -- ",
+            "appending the injection number to keep them unique: ",
+            paste(unique(sample_id_unique[dup]), collapse = ", "))
+    sample_id_unique[dup] <- paste0(sample_id_unique[dup], "_inj", inj_order[dup])
+    sample_id_unique <- make.unique(sample_id_unique)
+  }
 
-  # Global run order: rank samples by (batch, injection_order) to get a single
-  # continuous sequence across all batches for drift correction.
-  ord              <- order(batch, inj_order)
-  global_run_order <- integer(length(ord))
-  global_run_order[ord] <- seq_along(ord)
+  # Global run order: one continuous sequence across all batches, batches in
+  # acquisition-date order (see global_run_order() in R/notame_format.R).
+  dates            <- sapply(parsed, `[[`, "date")
+  run_order <- global_run_order(batch, inj_order, batch_date = dates)
 
   # Derive mode from polarity and column
   non_mse_parsed <- parsed[!sapply(parsed, `[[`, "is_mse")]
@@ -158,7 +170,7 @@ msdial_to_notame <- function(in_xlsx, out_xlsx, sample_type_rules = NULL) {
   # Assemble notame output layout (shared contract — see R/notame_format.R)
   meta_block <- rbind(
     notame_meta_row("Sample_ID",                    col_ids),
-    notame_meta_row("Injection_order",              global_run_order),
+    notame_meta_row("Injection_order",              run_order),
     notame_meta_row("QC",                           qc),
     notame_meta_row("Batch",                        batch),
     notame_meta_row("Original_name",               sample_id_unique),

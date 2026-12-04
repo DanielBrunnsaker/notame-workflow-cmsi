@@ -232,8 +232,8 @@ serrfR <- function(train,
 # Args:
 #   data               SummarizedExperiment from notame pipeline (pre-imputation)
 #   num                number of correlated features to use as RF predictors
-#   detectcores_ratio  fraction of available CPU cores to use for parallelism
-correct_serrf <- function(data, num = 10) {
+#   n_cores            worker processes for the SERRF cluster (default: available_cores())
+correct_serrf <- function(data, num = 10, n_cores = available_cores()) {
   suppressPackageStartupMessages({
     library(ranger)
     library(parallel)
@@ -242,34 +242,27 @@ correct_serrf <- function(data, num = 10) {
   # ── 1. Pre-imputation detection mask (for unbiased ltQC metrics) ────────────
   obs_mask <- !is.na(assay(data, 1))
 
-  # ── 2. Extract matrices and metadata ────────────────────────────────────────
-  e_all <- assay(data, 1)
+  # ── 2. Half-minimum (LoD/2) imputation per batch, same as every other method
+  e_all <- assay(lod2_impute(data), 1)
   cd    <- as.data.frame(colData(data))
 
   stype <- ifelse(cd$QC == "QC",     "qc",
            ifelse(cd$QC == "Sample",  "sample",
            ifelse(cd$QC == "ltQC",    "ltqc", NA_character_)))
 
-  # ── 3. SERRF half-minimum imputation per batch (applied only to NA cells) ───
-  batches <- as.character(cd$Batch)
-  for (b in unique(batches)) {
-    b_idx <- which(batches == b)
-    for (i in seq_len(nrow(e_all))) {
-      na_idx <- which(is.na(e_all[i, b_idx]))
-      if (length(na_idx) == 0) next
-      finite_min <- min(e_all[i, b_idx], na.rm = TRUE)
-      if (!is.finite(finite_min)) finite_min <- 1
-      e_all[i, b_idx[na_idx]] <- 0.5 * finite_min
-    }
-  }
-
-  # ── 4. Index by sample type ──────────────────────────────────────────────────
+  # ── 3. Index by sample type ──────────────────────────────────────────────────
   qc_idx   <- which(stype == "qc")
   samp_idx <- which(stype == "sample")
   ltqc_idx <- which(stype == "ltqc")
 
   if (length(qc_idx) < 4)
     stop("SERRF requires at least 4 QC samples; found: ", length(qc_idx))
+  # SERRF trains one model per batch on that batch's QC.
+  qc_per_batch <- table(factor(cd$Batch[qc_idx], levels = unique(cd$Batch)))
+  if (any(qc_per_batch < 2))
+    stop("SERRF needs >= 2 QC in every batch; too few in: ",
+         paste(names(qc_per_batch)[qc_per_batch < 2], collapse = ", "),
+         ". Use a recipe that tolerates QC-poor batches (e.g. loess:hybrid:combat).")
   if (length(samp_idx) < 2)
     stop("SERRF requires at least 2 biological samples; found: ", length(samp_idx))
 
@@ -279,17 +272,18 @@ correct_serrf <- function(data, num = 10) {
 
   batch_all <- as.character(cd$Batch)
 
-  # ── 5. Parallel cluster ──────────────────────────────────────────────────────
-  n_cores_env <- Sys.getenv("N_CORES", unset = "")
-  n_cores <- if (n_cores_env == "") parallel::detectCores() - 1L else as.integer(n_cores_env)
-  n_cores <- max(1L, n_cores)
+  # ── 4. Parallel cluster ──────────────────────────────────────────────────────
+  n_cores <- max(1L, as.integer(n_cores))
   message("==> SERRF: starting ", n_cores, " parallel worker(s)")
   cl         <- parallel::makeCluster(n_cores)
   cl_stopped <- FALSE
   on.exit({ if (!cl_stopped) parallel::stopCluster(cl) }, add = TRUE)
+  # Reproducible worker RNG streams (ranger and the NA/negative fill below are
+  # random), drawn from the main session's seed.
+  parallel::clusterSetRNGStream(cl, sample.int(.Machine$integer.max, 1))
   parallel::clusterEvalQ(cl, suppressPackageStartupMessages(library(ranger)))
 
-  # ── 6. Correct biological samples ───────────────────────────────────────────
+  # ── 5. Correct biological samples ───────────────────────────────────────────
   message("==> SERRF: correcting Sample (n=", length(samp_idx), ") using QC (n=", length(qc_idx), ")")
 
   idx_qs   <- c(qc_idx, samp_idx)
@@ -308,7 +302,7 @@ correct_serrf <- function(data, num = 10) {
   e_qc_corr   <- res_samp$normed_train
   e_samp_corr <- res_samp$normed_target
 
-  # ── 7. Correct ltQC samples (held-out validation) ───────────────────────────
+  # ── 6. Correct ltQC samples (held-out validation) ───────────────────────────
   e_ltqc_corr <- NULL
   if (!is.null(e_ltqc)) {
     message("==> SERRF: correcting ltQC (n=", length(ltqc_idx), ") as held-out validation")
@@ -327,7 +321,7 @@ correct_serrf <- function(data, num = 10) {
     e_ltqc_corr <- res_ltqc$normed_target
   }
 
-  # ── 8. Reassemble SE in original column order ─────────────────────────────
+  # ── 7. Reassemble SE in original column order ─────────────────────────────
   combined <- data
   e_new    <- assay(combined, 1)
 

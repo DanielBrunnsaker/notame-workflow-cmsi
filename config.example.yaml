@@ -9,6 +9,10 @@
 
 # ── Required ──────────────────────────────────────────────────────────────
 IN_XLSX: /data/msdial_export.xlsx
+# XCMS input instead of IN_XLSX (IN_FILL_TABLE is optional):
+# IN_FEATURE_TABLE: /data/features.csv
+# IN_SAMPLE_SHEET: /data/sample_sheet.xlsx
+# IN_FILL_TABLE: /data/gapfilled.csv
 PROJECT_FOLDER: /processed
 COLUMN: RP
 POLARITY: POS
@@ -19,6 +23,7 @@ QC_DETECTION_LIMIT: 0.60
 SAMPLE_DETECTION_LIMIT: 0.20
 RSD_THRESHOLD: 0.30
 NORMALIZATION: none
+SEED: 42                 # same seed + input + settings = same results
 
 # ── Sample-type classification override ─────────────────────────────────────
 # Optional. Overrides the built-in filename-keyword rules used to classify

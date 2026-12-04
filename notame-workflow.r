@@ -44,9 +44,6 @@ get_env <- function(var, default) {
   default
 }
 
-n_cores_env <- get_env("N_CORES", "")
-registerDoParallel(cores = if (n_cores_env == "") parallel::detectCores() - 1 else as.integer(n_cores_env))
-
 # ─────────────────────────────────────────────────────────────────────────────
 # SETTINGS
 # All parameters can be overridden via environment variables, or supplied in
@@ -58,586 +55,91 @@ if ("--help" %in% commandArgs(trailingOnly = TRUE)) {
   cat("
 Usage: Rscript notame-workflow.r [--help]
 
-Environment variables (required variables are marked; all others are optional with defaults shown).
-Any of these may instead be supplied via a YAML file pointed to by CONFIG_FILE — env vars win
-if both are set for the same parameter.
-
-  CONFIG_FILE            Path to an optional YAML config file supplying default values for any
-                        parameter below, plus an optional 'sample_type_rules' list overriding
-                        the QC/ltQC/Blank/Wash/etc. filename-keyword classification. See
-                        config.example.yaml.
-                        Default: (none)
-
-  IN_XLSX               Path to the MSDIAL alignment export (.xlsx). Required, unless
-                        IN_FEATURE_TABLE + IN_SAMPLE_SHEET are set instead.
-
-  IN_FEATURE_TABLE      Path to an XCMS-based feature table (.csv) — alternative to IN_XLSX.
-                        Must be set together with IN_SAMPLE_SHEET.
-
-  IN_SAMPLE_SHEET       Path to the XCMS pipeline's sample sheet (.xlsx) — alternative to
-                        IN_XLSX. Must be set together with IN_FEATURE_TABLE.
-
-  PROJECT_FOLDER        Root output directory (intermediates/ and output/ written here). Required.
-
-  FORCE_RECONVERT       Force re-running the conversion step even if a cached
-                        notame-formatted file from a previous run is found.
-                        Default: FALSE
-                        Values:  TRUE | FALSE
-
-  COLUMN                Chromatographic column type. Required. Used together with POLARITY
-                        to namespace output folders (e.g. RP_POS, HILIC_NEG).
-                        Examples: RP | HILIC
-
-  POLARITY              Ionisation polarity. Required.
-                        Values:  POS | NEG
-
-  CORRECTION_METHODS    Comma-separated list of correction 'recipes' to run. Each recipe is a
-                        'drift:basis:batch' triple (e.g. 'loess:hybrid:combat'), not a single
-                        opaque method name -- see the three axes below. Each recipe is saved to
-                        its own output subfolder (colons replaced with dashes in the folder name).
-                        Default: none:none:none,notame_spline:qc:ruv_s
-
-                        DRIFT_METHOD (1st field) -- how within-batch drift is removed, before any
-                        batch step:
-                          none           no drift correction
-                          loess          LOESS drift correction (LOESS_QC_SPAN / LOESS_SAMPLE_SPAN)
-                          huber          Huber robust regression (HUBER_QC_K / HUBER_SAMPLE_K)
-                          spline         cubic smoothing spline, fixed spar (SPLINE_QC_SPAR /
-                                         SPLINE_SAMPLE_SPAR) -- more flexible than Huber's rigid
-                                         line, smoother/more globally continuous than LOESS's local
-                                         fit; no robust/outlier-resistant mode, unlike loess/huber
-                          auto           auto-selected via cross-validation, from LOESS spans
-                                         (AUTO_LOESS_SPANS/AUTO_SAMPLE_LOESS_SPANS), Huber k's
-                                         (AUTO_HUBER_KS/AUTO_SAMPLE_HUBER_KS), spline spars
-                                         (AUTO_SPLINE_SPARS/AUTO_SAMPLE_SPLINE_SPARS), and a
-                                         flat/no-op baseline. Two grains: which FAMILY
-                                         (loess/huber/spline) is decided once per tier, pooling
-                                         every eligible batch's evidence via rank (not raw score
-                                         magnitude, which would let one noisy or feature-rich batch
-                                         dominate); which PARAMETER within that family, and whether
-                                         to apply anything at all, is still decided independently
-                                         per batch, from that batch's own evidence only -- a
-                                         different span/k/spar per batch is expected, 'flat' stays
-                                         available to every batch regardless of which family won
-                          notame_spline  notame's own per-feature cubic smoothing spline
-                                         (notame::correct_drift()); only supports basis=qc
-
-                        BASIS (2nd field) -- which data the drift method is fit against. Must be
-                        'none' if and only if DRIFT_METHOD is 'none':
-                          qc       fit only on QC samples, only for batches with
-                                   >= DRIFT_MIN_QC_PER_BATCH QC; batches below that are left
-                                   uncorrected, no fallback
-                          samples  fit only on biological samples, for every batch, regardless of
-                                   QC availability
-                          hybrid   QC-based if the batch has enough QC (DRIFT_MIN_QC_PER_BATCH);
-                                   otherwise a samples-based trial validated against ltQC/Sample
-                                   D-ratio (DRIFT_MIN_LTQC_VALIDATE, DRIFT_HYBRID_VALIDATE), kept
-                                   only if it helps; otherwise left uncorrected
-
-                        BATCH_METHOD (3rd field) -- how between-batch differences are removed:
-                          none            no between-batch step
-                          combat          ComBat (COMBAT_MEAN_ONLY, COMBAT_PAR_PRIOR)
-                          sva             Surrogate Variable Analysis (SVA_N_SV)
-                          limma           limma::removeBatchEffect()
-                          feature_median  per-feature median ratio normalisation
-                          global_median   single global median ratio normalisation
-                          ruv_s           notame's RUV-S (RUV_K), QC-anchored
-                          cordbat         CordBat GGM-based alignment (CORDBAT_REF_BATCH)
-                          batchcorr       batchCorr cluster spline + normalizeBatches() -- couples
-                                          drift+batch internally, requires drift_method=none
-                          waveica         WaveICA2.0 (WAVEICA_*) -- couples drift+batch, requires
-                                          drift_method=none
-                          waveica_v1      original WaveICA (WAVEICA_V1_*) -- couples drift+batch,
-                                          requires drift_method=none
-                          pmp_qcrsc       pmp QC-RSC spline -- couples drift+batch, requires
-                                          drift_method=none
-                          serrf           SERRF random-forest correction (SERRF_NUM) -- couples
-                                          drift+batch, requires drift_method=none
-
-                        Examples: 'loess:hybrid:combat', 'huber:qc:feature_median',
-                        'none:none:cordbat', 'auto:hybrid:sva'
-
-  QC_DETECTION_LIMIT    Min fraction of QC samples a feature must be detected in
-                        Default: 0.60
-
-  SAMPLE_DETECTION_LIMIT  Min fraction of biological samples a feature must be detected in
-                        Default: 0.20
-
-  BLANK_RATIO           Remove features where mean(Sample) <= BLANK_RATIO * mean(SolvBlank).
-                        Set to 'none' to disable.
-                        Default: none
-
-  LOW_INT_FILTER_FRAC   Data-driven low-intensity filter. Removes features whose p80
-                        intensity is below this fraction of the mean p80 across all features.
-                        Ignored if LOW_INT_FILTER is set.
-                        Default: 0.10
-
-  LOW_INT_FILTER        Absolute low-intensity threshold (overrides LOW_INT_FILTER_FRAC).
-                        Default: (disabled)
-
-  LOW_INT_PERCENTILE    Percentile used for the low-intensity filter (0-1).
-                        Default: 0.8
-
-  MIN_QC_SAMPLE_DETECTION  Minimum fraction of features that must be detected in a QC or ltQC
-                        sample for it to be used as a reference. Samples below this threshold
-                        are removed before processing (empty injections, failed runs).
-                        Default: 0.50
-
-  MIN_SAMPLE_DETECTION  Minimum fraction of features that must be detected in a biological
-                        Sample injection for it to be kept. Deliberately NOT a statistical-
-                        outlier check -- an unusual but real biological profile is left for
-                        downstream analysis to judge, not this pipeline. This is a floor for
-                        the case no real biology can produce: a near-empty injection (failed
-                        run, empty vial, clogged needle). Removing it here, before correction,
-                        matters beyond just excluding that one sample: an uncaught failed
-                        injection's LoD/2-placeholder values would otherwise feed into its
-                        batch's drift fit (if sample-anchored) and into ComBat's per-batch
-                        mean/variance estimate for every feature, contaminating the correction
-                        applied to every other, good sample in that batch -- damage that
-                        removing the bad sample afterward, downstream, cannot undo. Removed
-                        samples are listed individually in the run log. Set to 0 to disable.
-                        Default: 0.10
-
-  QC_OUTLIER_MAD_K      Multivariate outlier check for QC/ltQC samples (PCA-distance-based),
-                        run separately for QC and ltQC, per batch, after
-                        MIN_QC_SAMPLE_DETECTION's removal (so badly-detected samples don't
-                        distort the reference centroid this compares everyone else against).
-                        Complements MIN_QC_SAMPLE_DETECTION: that catches a sample that failed
-                        to detect most features; this catches one that detects fine but has an
-                        anomalous intensity profile (contamination, carryover, a
-                        degrading/recovering column) -- a failure mode detection-rate is
-                        structurally blind to. A sample is flagged if its Euclidean distance
-                        (in PCA score space, top 5 PCs, unit-variance scaled) from its batch
-                        group's median score exceeds median(distances) + K * mad(distances).
-                        Lower K = more aggressive (flags more samples); higher K = more
-                        conservative. Batches with fewer than QC_OUTLIER_MIN_N samples of a
-                        group are skipped (not enough points for a meaningful check). Set to 0
-                        to disable.
-                        Default: 5
-
-  QC_OUTLIER_MIN_N      Minimum samples of a group (QC or ltQC) a batch must have for
-                        QC_OUTLIER_MAD_K's check to run there at all; batches below this are
-                        skipped for that group. 3 is the practical floor, not lower -- PCA
-                        correctly caps at 2 dimensions with 3 points and MAD of 3 distances is
-                        still well-defined (weak power, not meaningless), but with only 2
-                        points there's no third reference to judge 'typical spread' against, so
-                        neither could ever be meaningfully called the outlier. Default is 3
-                        rather than a more conventional floor like 4-5 specifically because
-                        ltQC groups are often exactly 3 per batch by design (a long-term QC
-                        injected a few times per batch, not throughout it) -- a higher default
-                        would silently skip ltQC's check in every batch for a setup like that.
-                        Default: 3
-
-  MIN_BATCH_DETECTION   Minimum number of detections a feature must have in EVERY batch,
-                        unconditionally -- not relaxed by MIN_BATCH_PASS_FRAC. A correctness
-                        floor, not a tunable quality bar: a feature absent from even one
-                        batch becomes a block of identical LoD/2 placeholders there, which
-                        gives that batch exactly zero within-batch variance for the feature
-                        -- ComBat detects this and excludes the feature from batch correction
-                        in EVERY batch, not just the bad one, silently losing correction for
-                        an otherwise fine feature. Keeping this unconditional is what stops a
-                        batch being 'weak' (which MIN_BATCH_PASS_FRAC is fine tolerating, via
-                        MIN_BATCH_DETECTION_FRAC below) from sliding into 'absent' (which it
-                        shouldn't).
-                        Set to 0 to disable.
-                        Default: 1
-
-  MIN_BATCH_DETECTION_FRAC  Minimum fraction (0-1) of each batch's samples a feature must be
-                        detected in, in at least MIN_BATCH_PASS_FRAC of batches. Unlike
-                        MIN_BATCH_DETECTION above, this one IS relaxed by MIN_BATCH_PASS_FRAC
-                        -- it's the tunable quality bar (how consistently detected), not the
-                        absence floor. Also scales with batch size, so batches of very
-                        different sizes get a consistent relative bar instead of a fixed
-                        count that's stringent for a small batch and lax for a large one.
-                        Applied in addition to MIN_BATCH_DETECTION, not instead of it -- a
-                        feature must pass both. Relevant for batch_method=waveica/waveica_v1
-                        (and other methods whose LoD/2-imputed placeholders participate
-                        directly in fitting the correction): a batch with disproportionately
-                        more missingness than others risks its placeholder pattern getting
-                        mistaken for real signal.
-                        Set to 0 to disable.
-                        Default: 0 (disabled)
-
-  MIN_BATCH_PASS_FRAC   Minimum fraction (0-1) of batches that must individually clear
-                        MIN_BATCH_DETECTION_FRAC for a feature to survive that filter. Does
-                        NOT apply to MIN_BATCH_DETECTION above, which always requires every
-                        batch to pass -- see its own entry for why. Default 1.0 means every
-                        batch must pass MIN_BATCH_DETECTION_FRAC too, same as before this
-                        setting existed. Lowering it stops one disproportionately weak batch
-                        from vetoing a feature that's otherwise well-detected everywhere else
-                        -- a batch failing in up to (1 - MIN_BATCH_PASS_FRAC) of all batches
-                        no longer costs that feature. Note this is a fraction of a small
-                        integer number of batches, so it can only take effect at the
-                        granularity 1/n_batches allows -- e.g. with 5 batches, anything above
-                        0.8 behaves identically to 1.0 (requiring all 5), since 4/5 = 0.8 is
-                        the next value down.
-                        Default: 1.0 (disabled -- every batch must pass, as before)
-
-  MAX_BATCH_MISSINGNESS  Maximum fraction (0-1) of a batch's biological-sample cells, among
-                        the final filtered feature set, that may be missing before that whole
-                        batch is removed from the analysis. Computed the same way as the
-                        batch summary's missingness_pct, after all feature filters above --
-                        intentionally after MIN_BATCH_PASS_FRAC has already had a chance to
-                        stop this same batch from costing other, well-detected features, so
-                        the number this check sees reflects the batch's real quality rather
-                        than one inflated by features that only failed because of it. A
-                        removed batch is recorded (not silently dropped) in batch_summary.csv.
-                        Feature filtering is NOT re-run after a batch is removed -- a small,
-                        deliberate simplification; MIN_BATCH_PASS_FRAC's denominator (the
-                        batch count) doesn't shrink to reflect the removal.
-                        Set to NA/unset to disable.
-                        Default: (disabled)
-
-  QC_RSD_FILTER         Pre-correction QC-RSD threshold (robust: MAD/median). Features are
-                        removed if they fail the threshold in >= 50% of evaluable batches.
-                        Set to 'none' to disable.
-                        Default: none (disabled)
-
-  RSD_THRESHOLD         RSD threshold used for post-correction output filtering.
-                        Controls both the global (_rsdXX) and per-batch (_batchrsdXX) outputs.
-                        Default: 0.30
-
-  RUV_K                 Number of unwanted variation factors for batch_method=ruv_s (notame's RUV-S).
-                        Default: 3
-
-  SERRF_NUM             Number of correlated features used as RF predictors per feature model
-                        in batch_method=serrf (SERRF). Lower = less overfitting risk; recommended
-                        ≤ floor(QC_n/2). Automatically capped at floor(min_QC_per_batch / 2) at runtime.
-                        Default: 5
-
-  LOESS_QC_SPAN         LOESS smoothing span for drift_method=loess's QC-based fit (basis=qc, or
-                        basis=hybrid's QC branch). Higher = smoother, more conservative correction.
-                        Default: 0.75
-
-  LOESS_SAMPLE_SPAN     LOESS smoothing span for drift_method=loess's samples-based fit
-                        (basis=samples, or basis=hybrid's samples branch), fit on biological
-                        samples instead of QC. Wider than LOESS_QC_SPAN by default since each point
-                        is a unique biological measurement, not a technical replicate — a tighter
-                        span risks fitting individual-sample noise as drift.
-                        Default: 0.9
-
-  SPLINE_QC_SPAR        Cubic smoothing spline (stats::smooth.spline) spar for drift_method=spline's
-                        QC-based fit (basis=qc, or basis=hybrid's QC branch). Higher = smoother,
-                        more conservative correction (same direction as LOESS_QC_SPAN, though the
-                        two parameters aren't on a directly comparable scale). Fixed (shared across
-                        every feature), not auto-searched — see SPLINE_QC_CV_SPARS for a per-feature
-                        CV-chosen spar, or AUTO_SPLINE_SPARS/drift_method=auto for a per-batch
-                        CV-chosen spar instead.
-                        Default: 0.6
-
-  SPLINE_SAMPLE_SPAR    Smoothing spline spar for drift_method=spline's samples-based fit
-                        (basis=samples, or basis=hybrid's samples branch), fit on biological
-                        samples instead of QC. Higher than SPLINE_QC_SPAR by default, same
-                        reasoning as LOESS_SAMPLE_SPAN vs LOESS_QC_SPAN — a tighter spar risks
-                        fitting individual-sample noise as drift. Unlike LOESS (family='symmetric')
-                        or Huber (psi.huber), plain smooth.spline has no robust/outlier-resistant
-                        fitting mode, so this higher default spar is this candidate's main defense
-                        against a single biological outlier pulling the fit.
-                        Default: 0.8
-
-  DRIFT_SAMPLE_MIN_OBS  Minimum finite sample observations per feature required to attempt a
-                        samples-based drift fit (basis=samples, or basis=hybrid's samples branch;
-                        applies to drift_method=loess, huber, and spline alike). Deliberately
-                        higher than the QC-based fit's threshold of 4, since sample points are far
-                        noisier. Features below this are left uncorrected for that batch.
-                        Default: 10
-
-  DRIFT_MIN_QC_PER_BATCH  Minimum QC samples a batch must have to use the QC-based fit under
-                        basis=hybrid (applies to drift_method=loess, huber, and spline alike).
-                        Batches meeting this threshold get the QC-based fit (LOESS_QC_SPAN /
-                        HUBER_QC_K / SPLINE_QC_SPAR). Batches below it try the samples-based fit
-                        (LOESS_SAMPLE_SPAN/HUBER_SAMPLE_K/SPLINE_SAMPLE_SPAR, DRIFT_SAMPLE_MIN_OBS)
-                        as a trial, kept only if it improves the ltQC/Sample D-ratio — see
-                        DRIFT_MIN_LTQC_VALIDATE.
-                        QC-based fitting is preferred whenever there's enough QC to support it,
-                        since it doesn't risk removing real biological signal along with drift.
-                        Also used by basis=qc as a hard cutoff (no samples-based fallback there —
-                        batches below this threshold are simply left uncorrected).
-                        Default: 4
-
-  DRIFT_MIN_LTQC_VALIDATE  Minimum ltQC samples a batch must have to validate the samples-based
-                        trial correction under basis=hybrid (used only for batches below
-                        DRIFT_MIN_QC_PER_BATCH). The trial correction is compared against the
-                        batch's uncorrected values by ltQC/Sample D-ratio (MAD(ltQC)/MAD(Sample) —
-                        lower is better); it is kept if the D-ratio improves, discarded otherwise.
-                        D-ratio (not raw ltQC RSD) is used because any real drift correction
-                        shrinks measured sample variance somewhat, so a test that just required
-                        sample variance not to shrink would reject working corrections too —
-                        D-ratio instead only credits a disproportionate improvement in ltQC
-                        relative to Sample. Batches with fewer ltQC than this have no way to
-                        validate the trial and are left uncorrected.
-                        Default: 2
-
-  DRIFT_HYBRID_VALIDATE  Set to FALSE to skip the ltQC validation above entirely under
-                        basis=hybrid: any batch below DRIFT_MIN_QC_PER_BATCH then always gets the
-                        samples-based correction, regardless of ltQC availability or what it
-                        shows. This reintroduces the risk the validation step exists to catch (the
-                        trial can look fine on ltQC while still compressing real biological
-                        signal) — use deliberately, not as a default.
-                        Default: TRUE
-
-  AUTO_LOESS_SPANS      Comma-separated LOESS spans drift_method=auto evaluates as candidates for
-                        the QC-based selection (leave-one-out CV on QC; used when basis=qc, or
-                        basis=hybrid's QC-tier — set together with AUTO_HUBER_KS/AUTO_SPLINE_SPARS
-                        as one QC-based candidate pool; see AUTO_SAMPLE_LOESS_SPANS for the separate
-                        samples-only pool).
-                        Default: 0.5,0.75,0.9
-
-  AUTO_HUBER_KS         Comma-separated Huber regression k values (MASS::rlm, psi.huber)
-                        drift_method=auto evaluates as candidates for the QC-based selection.
-                        Lower k = more robust to outlier QC points but less statistically
-                        efficient; 1.345 is MASS::rlm's own default (~95% efficiency under
-                        Gaussian errors).
-                        Default: 1.0,1.345,2.0
-
-  AUTO_SPLINE_SPARS     Comma-separated smoothing spline spar values (stats::smooth.spline)
-                        drift_method=auto evaluates as candidates for the QC-based selection.
-                        Each is a fixed grid point, like AUTO_LOESS_SPANS/AUTO_HUBER_KS -- not
-                        smooth.spline's own internal CV-selected spar, since the outer per-batch
-                        CV here already plays that role and nesting the two would be redundant.
-                        Default: 0.4,0.6,0.8
-
-  AUTO_SAMPLE_LOESS_SPANS  Comma-separated LOESS spans drift_method=auto evaluates for the
-                        samples-based selection (basis=samples, or basis=hybrid's samples-tier;
-                        fit on biological samples, validated against ltQC). Separate range from
-                        AUTO_LOESS_SPANS — see the LOESS_SAMPLE_SPAN discussion above for why a
-                        QC-free fit needs a different span range than a QC-anchored one.
-                        Default: 0.3,0.6,0.9
-
-  AUTO_SAMPLE_HUBER_KS  Comma-separated Huber k values for drift_method=auto's samples-based
-                        candidate pool.
-                        Default: 1.0,1.345,2.0
-
-  AUTO_SAMPLE_SPLINE_SPARS  Comma-separated smoothing spline spar values for drift_method=auto's
-                        samples-based candidate pool. Higher range than AUTO_SPLINE_SPARS, same
-                        reasoning as AUTO_SAMPLE_LOESS_SPANS vs AUTO_LOESS_SPANS — smooth.spline has
-                        no robust/outlier-resistant mode, so a smoother default range matters more
-                        here than for the QC-based pool.
-                        Default: 0.5,0.7,0.9
-
-  AUTO_MIN_QC_PER_BATCH  Same role as DRIFT_MIN_QC_PER_BATCH, for drift_method=auto: minimum QC
-                        samples a batch needs to contribute to (and, under basis=hybrid, receive)
-                        the QC-based (leave-one-out CV) candidate selection instead of the
-                        samples-only (ltQC-validated) one.
-                        Default: 4
-
-  AUTO_MIN_LTQC_VALIDATE  Same role as DRIFT_MIN_LTQC_VALIDATE, for drift_method=auto: minimum
-                        ltQC samples a batch needs to select (and receive) its own samples-based
-                        candidate at all. Under basis=samples, hybrid, and qc alike, a batch below
-                        this threshold has no held-out evidence to select from and is left
-                        uncorrected — each batch's selection depends only on its own ltQC/QC
-                        count, never on other batches.
-                        Default: 2
-
-  AUTO_MIN_CV_OBS       Minimum finite training observations (QC, or samples for the ltQC-validated
-                        pool) a feature needs before drift_method=auto attempts to fit any
-                        candidate for it. Features below this are left uncorrected for that batch.
-                        Default: 4
-
-  HUBER_QC_K            Huber regression tuning constant (MASS::rlm, psi.huber) for
-                        drift_method=huber's QC-based fit (basis=qc, or basis=hybrid's QC branch).
-                        Fixed (shared across every feature), not auto-searched — see HUBER_QC_CV_KS
-                        below for per-feature CV selection within basis=qc/hybrid, or
-                        AUTO_HUBER_KS/drift_method=auto for a per-batch CV-chosen k instead.
-                        Lower = more robust to outlier QC points but less statistically efficient;
-                        1.345 is MASS::rlm's own default (~95% efficiency under Gaussian errors).
-                        Default: 1.345
-
-  SPLINE_QC_CV_SPARS    Comma-separated smoothing spline spar candidates for drift_method=spline's
-                        QC-based step (basis=qc, or basis=hybrid's QC branch). Same idea as
-                        LOESS_QC_CV_SPANS/HUBER_QC_CV_KS: when set, spar is chosen per FEATURE via
-                        leave-one-out CV on QC instead of the fixed SPLINE_QC_SPAR. Leave empty
-                        (default) to keep using the fixed SPLINE_QC_SPAR for every feature.
-                        Default: (disabled — uses SPLINE_QC_SPAR)
-
-  HUBER_SAMPLE_K        Huber tuning constant for drift_method=huber's samples-based fit
-                        (basis=samples, or basis=hybrid's samples branch). Separate setting from
-                        HUBER_QC_K, same reasoning as LOESS_SAMPLE_SPAN vs LOESS_QC_SPAN — a
-                        samples-only fit may warrant a different robustness/efficiency trade-off
-                        than a QC-anchored one.
-                        Default: 1.345
-
-  LOESS_QC_CV_SPANS     Comma-separated LOESS span candidates for drift_method=loess's QC-based
-                        step (basis=qc, or basis=hybrid's QC branch). When set, the span is chosen
-                        per FEATURE via leave-one-out CV on QC (mirroring how notame::correct_drift()
-                        's smooth.spline() step auto-selects its own smoothing parameter per feature,
-                        rather than sharing one span dataset-wide) instead of using the fixed
-                        LOESS_QC_SPAN for every feature. Safe to do per-feature specifically because
-                        this only ever evaluates against QC (pure technical replicates, nothing
-                        biological to overfit) — deliberately not offered for basis=samples, where
-                        a flexible per-feature fit could overfit real biological variation.
-                        Leave empty (default) to keep using the fixed LOESS_QC_SPAN for every feature.
-                        Default: (disabled — uses LOESS_QC_SPAN)
-
-  HUBER_QC_CV_KS        Same idea as LOESS_QC_CV_SPANS, for drift_method=huber's QC-based step:
-                        per-feature CV selection from this comma-separated k grid instead of the
-                        fixed HUBER_QC_K, when set.
-                        Default: (disabled — uses HUBER_QC_K)
-
-  SVA_N_SV              Number of surrogate variables SVA (sva package) estimates for
-                        batch_method=sva's correction step. These are latent factors representing
-                        systematic structure in the data not already explained by known Batch;
-                        regressed out together with Batch via limma::removeBatchEffect(). Leave
-                        unset to auto-estimate via sva::num.sv(..., method = 'be')
-                        (Buja-Eyuboglu permutation test); set to 0 to disable SVA and correct for
-                        known Batch only.
-                        Default: (auto)
-
-  CORDBAT_REF_BATCH     Reference batch ID for batch_method=cordbat. All other batches are
-                        corrected onto this batch. Leave unset to auto-select the batch with the
-                        lowest median feature RSD.
-                        Default: (auto)
-
-  WAVEICA_ALPHA         Comma-separated trade-off value(s) (0-1) for WaveICA2.0's internal ICA step
-                        (unbiased_stICA()): 0 = spatial ICA, 1 = temporal ICA, balancing
-                        independence across samples vs. across features in the decomposition. NOT
-                        a significance/flagging threshold and does not itself control how many
-                        components get removed -- see WAVEICA_CUTOFF for that. A single value keeps
-                        that value fixed (one WaveICA_2.0() call); more than one value overall
-                        across WAVEICA_ALPHA/WAVEICA_CUTOFF/WAVEICA_K triggers a search over the
-                        full cross-product grid -- see WAVEICA_EVAL_GROUP below.
-                        Default: 0.05
-
-  WAVEICA_CUTOFF        Comma-separated threshold(s) (0-1): the minimum R² (against injection
-                        order, via a GAM fit) an individual ICA component must reach to be treated
-                        as injection-order-technical and subtracted out. This is the actual
-                        'how aggressive' dial -- every wavelet decomposition level is always
-                        ICA-decomposed regardless of this setting; Cutoff decides which of the
-                        resulting *components* (not which levels) get removed. Lower = more
-                        components qualify as technical (more removed, more aggressive); higher =
-                        fewer qualify (more conservative). Same single-value-fixed /
-                        multi-value-searched convention as WAVEICA_ALPHA.
-                        Default: 0.10
-
-  WAVEICA_K             Comma-separated number(s) of independent components batch_method=waveica
-                        (WaveICA2.0) decomposes the data into. Each entry is either a number or the
-                        literal 'auto' (2 x number of batches, resolved per run -- quite small for
-                        typical feature counts, since a coarse decomposition gives ICA less room to
-                        isolate narrow technical components from broad biological ones). Try
-                        including a larger value (e.g. 10-20) if correction looks too aggressive.
-                        Same single-value-fixed / multi-value-searched convention as WAVEICA_ALPHA.
-                        Default: auto (= 2 x n_batches)
-
-  WAVEICA_WF            Wavelet family used for the decomposition step (passed to WaveICA2.0's
-                        wf argument, e.g. haar or a Daubechies family recognised by the
-                        underlying wavelet package). Not part of the search grid -- kept fixed,
-                        since it's a categorical choice rather than a more/less-aggressive dial and
-                        including it would multiply the grid size for a dimension with no clear
-                        prior on which value helps.
-                        Default: haar
-
-  WAVEICA_EVAL_GROUP    Which group -- 'ltQC' or 'QC' -- the WAVEICA_ALPHA/WAVEICA_CUTOFF/WAVEICA_K
-                        search (when triggered) evaluates candidates against, via D-ratio vs.
-                        Sample (MAD(group)/MAD(Sample), lower is better; the same candidate that
-                        wins by D-ratio also gets its PCA-space distance ratio and PERMANOVA
-                        R²(Batch) printed alongside every other candidate's, as an independent
-                        cross-check -- WaveICA2.0 is an ICA-based method operating jointly across
-                        features, so a purely per-feature metric like D-ratio alone could miss
-                        damage to that joint structure). WaveICA2.0 never fits on QC or ltQC -- it
-                        corrects using only injection order -- so either is a genuine held-out
-                        reference regardless of which is chosen; 'QC' is worth trying if it has
-                        more samples than ltQC in your data. Candidates are evaluated in parallel
-                        via this pipeline's existing N_CORES/foreach setup, with each worker pinning
-                        mc.cores to 1 for its own WaveICA_2.0() call to avoid nested-parallelism
-                        oversubscription against that function's own internal use of
-                        parallel::mclapply().
-                        Values: ltQC | QC
-                        Default: ltQC
-
-                        Note: WAVEICA_ALPHA/WAVEICA_CUTOFF/WAVEICA_K/WAVEICA_WF are exposed as-is
-                        from the WaveICA2.0 package (github.com/dengkuistat/WaveICA_2.0); the
-                        direction-of-effect guidance above is based on the published method rather
-                        than inspection of this specific package version's source, so confirm
-                        empirically on your data.
-
-  WAVEICA_V1_WF         Wavelet family for batch_method=waveica_v1 (the original WaveICA, not
-                        WaveICA2.0). Same meaning as WAVEICA_WF, separate setting since the two
-                        methods are independent packages. Not part of the search grid, same as
-                        WAVEICA_WF.
-                        Default: haar
-
-  WAVEICA_V1_K          Comma-separated number(s) of components batch_method=waveica_v1's ICA step
-                        decomposes into. Each entry is either a number or the literal 'auto' (2 x
-                        number of batches -- not something the original package defines itself,
-                        kept purely for parity with WAVEICA_K's convention). A single value keeps
-                        it fixed (one WaveICA() call); more than one value overall across
-                        WAVEICA_V1_ALPHA/WAVEICA_V1_T/WAVEICA_V1_K triggers a search over the full
-                        cross-product grid, same mechanism as WAVEICA_ALPHA/WAVEICA_CUTOFF/WAVEICA_K
-                        -- see WAVEICA_V1_EVAL_GROUP below.
-                        Default: 20
-
-  WAVEICA_V1_T          Comma-separated threshold(s) (0-1) for considering an ICA component
-                        associated with batch in batch_method=waveica_v1. Unlike WAVEICA_CUTOFF
-                        (WaveICA2.0's GAM-R²-against-injection-order test), this tests each
-                        component's p-value directly against the real batch labels (a component is
-                        removed if its p-value is below this threshold), since waveica_v1 uses
-                        actual batch identity rather than injection order as a proxy for it. Higher
-                        = a looser significance bar, so more components qualify as batch-associated
-                        (more removed, more aggressive); lower = stricter, fewer qualify (more
-                        conservative) -- opposite direction from WAVEICA_CUTOFF, which thresholds an
-                        R² a component must exceed rather than a p-value it must fall under. Same
-                        single-value-fixed / multi-value-searched convention as WAVEICA_V1_K.
-                        Default: 0.05
-
-  WAVEICA_V1_T2         Threshold (0-1) for considering an ICA component associated with a
-                        biological comparison group in batch_method=waveica_v1. Not currently used
-                        in practice -- this pipeline has no biological-group column to supply
-                        waveica_v1's optional `group` argument, so that protection is inactive
-                        regardless of this setting. Kept for parity with the package's own
-                        parameters; not part of the search grid since it has no effect here.
-                        Default: 0.05
-
-  WAVEICA_V1_ALPHA      Comma-separated trade-off value(s) (0-1) between sample-wise and
-                        variable-wise independence in batch_method=waveica_v1's ICA step. The same
-                        KIND of parameter as WAVEICA_ALPHA (WaveICA2.0) -- both are ICA
-                        spatial/temporal independence trade-offs, not a significance/flagging
-                        threshold -- kept as a separate setting since they're independent packages
-                        with separately-tuned defaults, not because the concept differs. Same
-                        single-value-fixed / multi-value-searched convention as WAVEICA_V1_K.
-                        Default: 0
-
-  WAVEICA_V1_EVAL_GROUP Which group -- 'ltQC' or 'QC' -- the WAVEICA_V1_ALPHA/WAVEICA_V1_T/
-                        WAVEICA_V1_K search evaluates candidates against (D-ratio vs. Sample). Same
-                        mechanism as WAVEICA_EVAL_GROUP.
-                        Default: ltQC
-
-                        Note: waveica_v1 uses real batch labels directly rather than injection
-                        order as a proxy for batch structure, which may make it a better fit
-                        when batch labels are known and reliable. Defaults above are the
-                        package's own defaults, not tuned for this pipeline specifically.
-
-  COMBAT_MEAN_ONLY      Whether ComBat (batch_method=combat, with any drift_method) adjusts only
-                        each feature's per-batch mean (TRUE) or also forces every batch's variance
-                        to match a common value (FALSE, ComBat's own default). Forcing variance
-                        equal across batches is the usual cause of PCA looking artificially
-                        'flattened' after correction, if batches genuinely differ in spread (e.g.
-                        different biological composition). 'auto' tries both and keeps whichever
-                        gives the better ltQC/Sample D-ratio (see combat_correct() in
-                        R/correction_methods.R) -- set TRUE or FALSE directly to skip the search
-                        and force a specific behaviour.
-                        Values: auto, TRUE, FALSE
-                        Default: auto
-
-  COMBAT_PAR_PRIOR      Whether ComBat estimates its empirical Bayes prior parametrically
-                        (TRUE, assumes a Normal/Inverse-Gamma shape for batch effects -- faster)
-                        or non-parametrically (FALSE, a more flexible density estimate -- slower,
-                        more robust if batch effects are non-Gaussian). 'auto' tries both and keeps
-                        whichever gives the better ltQC/Sample D-ratio, same mechanism as
-                        COMBAT_MEAN_ONLY.
-                        Values: auto, TRUE, FALSE
-                        Default: auto
-
-  NORMALIZATION         Post-correction normalisation method. Uses pooled QC samples as
-                        reference when available, otherwise median of biological samples.
-                        Default: none
-                        Values:  none | pqn
-
-  SAVE_PRE_CORRECTION_PLOTS  Save QC plots before correction (slow on large datasets).
-                        Default: TRUE
-                        Values:  TRUE | FALSE
-
-  N_CORES               Number of CPU cores for parallelisation.
-                        Default: all available cores minus one
+Settings come from environment variables, or from a YAML file named by CONFIG_FILE
+(env vars win when both set the same key). Full explanations: README.md.
+
+Input / output
+  CONFIG_FILE             YAML config file (optional; see config.example.yaml)
+  IN_XLSX                 MSDIAL alignment export (.xlsx)                  required*
+  IN_FEATURE_TABLE        XCMS feature table (.csv)                        required*
+  IN_SAMPLE_SHEET         XCMS sample sheet (.xlsx)                        required*
+                          * either IN_XLSX, or IN_FEATURE_TABLE + IN_SAMPLE_SHEET
+  IN_FILL_TABLE           XCMS gap-fill table (.csv, TRUE = gap-filled);
+                          filled values are kept but don't count as detected [none]
+  PROJECT_FOLDER          Output root (intermediates/ and output/)        required
+  COLUMN                  Column type, e.g. RP | HILIC                     required
+  POLARITY                POS | NEG                                        required
+  FORCE_RECONVERT         Re-run conversion even if cached                 [FALSE]
+
+Correction recipes
+  CORRECTION_METHODS      Comma-separated drift:basis:batch recipes
+                          [none:none:none,notame_spline:qc:ruv_s]
+    drift:  none | loess | huber | spline | auto | notame_spline (basis=qc only)
+    basis:  none (iff drift=none) | qc | samples | hybrid
+    batch:  none | combat | sva | limma | feature_median | global_median | ruv_s |
+            cordbat | waveica_v1 | batchcorr* | waveica* | pmp_qcrsc* | serrf*
+            (* handle drift themselves: require drift=none)
+    e.g. loess:hybrid:combat, auto:hybrid:sva, none:none:pmp_qcrsc
+
+Sample removal (before correction)
+  MIN_QC_SAMPLE_DETECTION Min fraction of features detected in a QC/ltQC   [0.50]
+  MIN_SAMPLE_DETECTION    Same floor for biological samples (0 = off)      [0.10]
+  QC_OUTLIER_MAD_K        PCA (log2) outlier rule for QC/ltQC (0 = off)    [5]
+  QC_OUTLIER_MIN_N        Min group size per batch for that check          [3]
+  MAX_BATCH_MISSINGNESS   Drop a whole batch above this Sample missingness [off]
+
+Feature filters (before correction)
+  BLANK_RATIO             Remove if mean(Sample) <= ratio x mean(Blank)    [none]
+  LOW_INT_FILTER_FRAC     Remove if pN intensity < frac x mean pN          [0.10]
+  LOW_INT_FILTER          Absolute cutoff instead of the fraction          [off]
+  LOW_INT_PERCENTILE      The N in pN                                      [0.8]
+  QC_DETECTION_LIMIT      Min detection rate in QC                         [0.60]
+  SAMPLE_DETECTION_LIMIT  Min detection rate in biological samples         [0.20]
+  MIN_BATCH_DETECTION     Min detections in every batch (0 = off)          [1]
+  MIN_BATCH_DETECTION_FRAC Min detection fraction per batch (0 = off)      [0]
+  MIN_BATCH_PASS_FRAC     Fraction of batches that must pass the above     [1.0]
+  QC_RSD_FILTER           Remove if QC RSD > value in >= 50% of evaluable
+                          batches                                          [none]
+
+Drift correction
+  LOESS_QC_SPAN / LOESS_SAMPLE_SPAN        loess span, QC / samples fit    [0.75 / 0.9]
+  HUBER_QC_K / HUBER_SAMPLE_K              huber k                         [1.345 / 1.345]
+  SPLINE_QC_SPAR / SPLINE_SAMPLE_SPAR      spline spar                     [0.6 / 0.8]
+  LOESS_QC_CV_SPANS / HUBER_QC_CV_KS / SPLINE_QC_CV_SPARS
+                          Per-feature CV grid for the QC fit (empty = use fixed value)
+  DRIFT_SAMPLE_MIN_OBS    Min sample points per feature for a samples fit  [10]
+  DRIFT_MIN_QC_PER_BATCH  Min QC per batch for a QC fit (qc / hybrid)      [4]
+  DRIFT_MIN_QC_COVERAGE   Min share of a batch's samples between its first
+                          and last QC for a QC fit (qc / hybrid / auto)  [0.8]
+  DRIFT_MIN_LTQC_VALIDATE Min ltQC per batch to validate a hybrid samples fit [2]
+  DRIFT_HYBRID_VALIDATE   Validate hybrid samples fits against ltQC        [TRUE]
+  AUTO_LOESS_SPANS / AUTO_HUBER_KS / AUTO_SPLINE_SPARS
+                          drift=auto QC-tier grids    [0.5,0.75,0.9 / 1.0,1.345,2.0 / 0.4,0.6,0.8]
+  AUTO_SAMPLE_LOESS_SPANS / AUTO_SAMPLE_HUBER_KS / AUTO_SAMPLE_SPLINE_SPARS
+                          drift=auto samples-tier grids [0.3,0.6,0.9 / 1.0,1.345,2.0 / 0.5,0.7,0.9]
+  AUTO_MIN_QC_PER_BATCH / AUTO_MIN_LTQC_VALIDATE / AUTO_MIN_CV_OBS         [4 / 2 / 4]
+  AUTO_MIN_IMPROVEMENT    Relative score gain over flat needed to correct  [0.05]
+
+Batch correction
+  COMBAT_MEAN_ONLY        auto | TRUE | FALSE                              [auto]
+  COMBAT_PAR_PRIOR        auto | TRUE | FALSE                              [auto]
+  SVA_N_SV                Surrogate variables (empty = estimate, 0 = none) [auto]
+  RUV_K                   RUV-S factors                                    [3]
+  CORDBAT_REF_BATCH       Reference batch (empty = best QC RSD)            [auto]
+  SERRF_NUM               RF predictors per feature (capped at QC/2)       [5]
+  WAVEICA_ALPHA / WAVEICA_CUTOFF / WAVEICA_K   lists; >1 value = search    [0.05 / 0.10 / auto]
+  WAVEICA_WF / WAVEICA_EVAL_GROUP              wavelet; ltQC | QC          [haar / ltQC]
+  WAVEICA_V1_ALPHA / WAVEICA_V1_T / WAVEICA_V1_K  lists; >1 value = search [0 / 0.05 / 20]
+  WAVEICA_V1_T2 / WAVEICA_V1_WF / WAVEICA_V1_EVAL_GROUP                    [0.05 / haar / ltQC]
+
+Output
+  NORMALIZATION           none | pqn (after correction)                    [none]
+  RSD_THRESHOLD           QC RSD cutoff for the _rsdXX / _batchrsdXX files [0.30]
+  SAVE_PRE_CORRECTION_PLOTS                                                [TRUE]
+
+Runtime
+  N_CORES                 Worker processes (respects container CPU limits) [cores - 1]
+  SEED                    Random seed; same seed + input = same results    [42]
 
 ")
   quit(status = 0)
@@ -652,6 +154,7 @@ if (project_folder == "") stop("PROJECT_FOLDER is required. Set it via env var o
 in_xlsx          <- get_env("IN_XLSX", "")
 in_feature_table <- get_env("IN_FEATURE_TABLE", "")
 in_sample_sheet  <- get_env("IN_SAMPLE_SHEET", "")
+in_fill_table    <- get_env("IN_FILL_TABLE", "")
 
 has_msdial <- in_xlsx != ""
 has_xcms   <- in_feature_table != "" || in_sample_sheet != ""
@@ -664,6 +167,7 @@ if (has_msdial && has_xcms) {
   input_mode <- "xcms"
 } else if (has_msdial) {
   input_mode <- "msdial"
+  if (in_fill_table != "") stop("IN_FILL_TABLE is only used with XCMS input (IN_FEATURE_TABLE + IN_SAMPLE_SHEET).")
 } else {
   stop("An input is required: set IN_XLSX (MSDIAL) or IN_FEATURE_TABLE + IN_SAMPLE_SHEET (XCMS), via env var or CONFIG_FILE.")
 }
@@ -718,6 +222,7 @@ SPLINE_SAMPLE_SPAR        <- as.numeric(get_env("SPLINE_SAMPLE_SPAR", "0.8"))
 DRIFT_SAMPLE_MIN_OBS      <- as.integer(get_env("DRIFT_SAMPLE_MIN_OBS", "10"))
 DRIFT_MIN_QC_PER_BATCH    <- as.integer(get_env("DRIFT_MIN_QC_PER_BATCH", "4"))
 DRIFT_MIN_LTQC_VALIDATE   <- as.integer(get_env("DRIFT_MIN_LTQC_VALIDATE", "2"))
+DRIFT_MIN_QC_COVERAGE     <- suppressWarnings(as.numeric(get_env("DRIFT_MIN_QC_COVERAGE", "0.8")))
 DRIFT_HYBRID_VALIDATE     <- as.logical(get_env("DRIFT_HYBRID_VALIDATE", "TRUE"))
 cordbat_ref_env   <- get_env("CORDBAT_REF_BATCH", "")
 CORDBAT_REF_BATCH <- if (cordbat_ref_env == "") NULL else cordbat_ref_env
@@ -756,6 +261,7 @@ AUTO_SAMPLE_SPLINE_SPARS <- parse_num_list(get_env("AUTO_SAMPLE_SPLINE_SPARS", "
 AUTO_MIN_QC_PER_BATCH   <- as.integer(get_env("AUTO_MIN_QC_PER_BATCH",  "4"))
 AUTO_MIN_LTQC_VALIDATE  <- as.integer(get_env("AUTO_MIN_LTQC_VALIDATE", "2"))
 AUTO_MIN_CV_OBS         <- as.integer(get_env("AUTO_MIN_CV_OBS",       "4"))
+AUTO_MIN_IMPROVEMENT    <- suppressWarnings(as.numeric(get_env("AUTO_MIN_IMPROVEMENT", "0.05")))
 HUBER_QC_K     <- as.numeric(get_env("HUBER_QC_K",     "1.345"))
 HUBER_SAMPLE_K <- as.numeric(get_env("HUBER_SAMPLE_K", "1.345"))
 sva_n_sv_env <- get_env("SVA_N_SV", "")
@@ -763,11 +269,15 @@ SVA_N_SV     <- if (sva_n_sv_env == "") NULL else as.integer(sva_n_sv_env)
 LOESS_QC_CV_SPANS  <- parse_num_list(get_env("LOESS_QC_CV_SPANS",  ""))
 HUBER_QC_CV_KS     <- parse_num_list(get_env("HUBER_QC_CV_KS",     ""))
 SPLINE_QC_CV_SPARS <- parse_num_list(get_env("SPLINE_QC_CV_SPARS", ""))
-COMBAT_MEAN_ONLY <- get_env("COMBAT_MEAN_ONLY", "auto")
-COMBAT_PAR_PRIOR <- get_env("COMBAT_PAR_PRIOR", "auto")
+# Lower-cased: preflight accepts any case, combat_correct() expects "auto"/"true"/"false".
+COMBAT_MEAN_ONLY <- tolower(get_env("COMBAT_MEAN_ONLY", "auto"))
+COMBAT_PAR_PRIOR <- tolower(get_env("COMBAT_PAR_PRIOR", "auto"))
 NORMALIZATION              <- get_env("NORMALIZATION",              "none")
 SAVE_PRE_CORRECTION_PLOTS  <- as.logical(get_env("SAVE_PRE_CORRECTION_PLOTS", "TRUE"))
 FORCE_RECONVERT            <- as.logical(get_env("FORCE_RECONVERT", "FALSE"))
+N_CORES_ENV                <- get_env("N_CORES", "")
+N_CORES                    <- suppressWarnings(resolve_n_cores(N_CORES_ENV))
+SEED                       <- suppressWarnings(as.integer(get_env("SEED", "42")))
 
 # ─────────────────────────────────────────────────────────────────────────────
 # PREFLIGHT CHECKS
@@ -775,7 +285,7 @@ FORCE_RECONVERT            <- as.logical(get_env("FORCE_RECONVERT", "FALSE"))
 
 run_preflight_checks(
   input_mode = input_mode, in_xlsx = in_xlsx,
-  in_feature_table = in_feature_table, in_sample_sheet = in_sample_sheet,
+  in_feature_table = in_feature_table, in_sample_sheet = in_sample_sheet, in_fill_table = in_fill_table,
   project_folder = project_folder, column = column, polarity = polarity,
   correction_methods = CORRECTION_METHODS, normalization = NORMALIZATION,
   qc_detection_limit = QC_DETECTION_LIMIT, sample_detection_limit = SAMPLE_DETECTION_LIMIT,
@@ -788,12 +298,12 @@ run_preflight_checks(
   rsd_threshold = RSD_THRESHOLD, ruv_k = RUV_K, serrf_num = SERRF_NUM, loess_qc_span = LOESS_QC_SPAN,
   loess_sample_span = LOESS_SAMPLE_SPAN, drift_sample_min_obs = DRIFT_SAMPLE_MIN_OBS,
   drift_min_qc_per_batch = DRIFT_MIN_QC_PER_BATCH,
-  drift_min_ltqc_validate = DRIFT_MIN_LTQC_VALIDATE,
+  drift_min_ltqc_validate = DRIFT_MIN_LTQC_VALIDATE, drift_min_qc_coverage = DRIFT_MIN_QC_COVERAGE,
   auto_loess_spans = AUTO_LOESS_SPANS, auto_huber_ks = AUTO_HUBER_KS, auto_spline_spars = AUTO_SPLINE_SPARS,
   auto_sample_loess_spans = AUTO_SAMPLE_LOESS_SPANS, auto_sample_huber_ks = AUTO_SAMPLE_HUBER_KS,
   auto_sample_spline_spars = AUTO_SAMPLE_SPLINE_SPARS,
   auto_min_qc_per_batch = AUTO_MIN_QC_PER_BATCH, auto_min_ltqc_validate = AUTO_MIN_LTQC_VALIDATE,
-  auto_min_cv_obs = AUTO_MIN_CV_OBS,
+  auto_min_cv_obs = AUTO_MIN_CV_OBS, auto_min_improvement = AUTO_MIN_IMPROVEMENT,
   huber_qc_k = HUBER_QC_K, huber_sample_k = HUBER_SAMPLE_K,
   spline_qc_spar = SPLINE_QC_SPAR, spline_sample_spar = SPLINE_SAMPLE_SPAR,
   sva_n_sv = if (is.null(SVA_N_SV)) NA_integer_ else SVA_N_SV,
@@ -807,8 +317,25 @@ run_preflight_checks(
   combat_mean_only = COMBAT_MEAN_ONLY, combat_par_prior = COMBAT_PAR_PRIOR,
   blank_ratio = BLANK_RATIO, low_int_filter = LOW_INT_FILTER, qc_rsd_filter = QC_RSD_FILTER,
   save_pre_correction_plots = SAVE_PRE_CORRECTION_PLOTS,
+  force_reconvert = FORCE_RECONVERT, drift_hybrid_validate = DRIFT_HYBRID_VALIDATE,
+  n_cores = N_CORES, seed = SEED,
   config_file = config_file, raw_sample_type_rules = config$sample_type_rules
 )
+
+# Parallel backend + reproducible random numbers. Several steps are random
+# (RF imputation, SERRF, CordBat subsampling, ICA, PERMANOVA permutations).
+# L'Ecuyer-CMRG gives each parallel worker its own reproducible stream, and
+# doRNG makes foreach %dopar% loops (e.g. missForest's) reproducible too. The
+# seed is also re-set before every correction method (see the method loop),
+# so a method's result doesn't depend on which methods ran before it.
+RNGkind("L'Ecuyer-CMRG")
+set.seed(SEED)
+registerDoParallel(cores = N_CORES)
+if (requireNamespace("doRNG", quietly = TRUE)) {
+  doRNG::registerDoRNG(SEED)
+} else {
+  message("NOTE: doRNG not installed -- parallel foreach loops will not be reproducible run-to-run")
+}
 
 # Resolved after preflight has validated it (pattern/type present, pattern a
 # valid regex) so all config problems are still reported together up front.
@@ -823,27 +350,28 @@ dir.create(interdir, showWarnings = FALSE, recursive = TRUE)
 # Cache the conversion step: re-parsing the source export(s) is one of the
 # slower steps and only needs to be redone when the input(s) change. The
 # annotations table (returned in memory, not part of out_xlsx) is cached
-# alongside it so a cache hit can skip the converter call entirely.
-input_files     <- if (input_mode == "xcms") c(in_feature_table, in_sample_sheet) else in_xlsx
+# alongside it so a cache hit can skip the converter call entirely. The cache
+# is keyed on the input files' contents (md5), the sample-type rules and the
+# converter code itself -- not on timestamps, which miss e.g. pointing
+# IN_XLSX at a different, older file.
+input_files     <- if (input_mode == "xcms") c(in_feature_table, in_sample_sheet, if (in_fill_table != "") in_fill_table) else in_xlsx
 annotations_rds <- file.path(interdir, "conversion_annotations.rds")
-newest_input    <- max(file.mtime(input_files))
-cache_valid <- !FORCE_RECONVERT &&
-  file.exists(out_xlsx) && file.exists(annotations_rds) &&
-  file.mtime(out_xlsx)        >= newest_input &&
-  file.mtime(annotations_rds) >= newest_input &&
-  (config_file == "" ||
-     (file.mtime(out_xlsx) >= file.mtime(config_file) &&
-      file.mtime(annotations_rds) >= file.mtime(config_file)))  # invalidate on sample_type_rules changes too
+cache_key <- conversion_cache_key(input_mode, input_files, column, polarity, sample_type_rules)
+cached    <- if (!FORCE_RECONVERT && file.exists(out_xlsx) && file.exists(annotations_rds))
+               tryCatch(readRDS(annotations_rds), error = function(e) NULL) else NULL
 
-if (cache_valid) {
+if (!is.null(cached) && identical(cached$cache_key, cache_key)) {
   message("==> Using cached ", toupper(input_mode), " conversion: ", out_xlsx,
           " (set FORCE_RECONVERT=TRUE to re-run)")
-  convert_result <- readRDS(annotations_rds)
-} else if (input_mode == "xcms") {
-  convert_result <- xcms_to_notame(in_feature_table, in_sample_sheet, out_xlsx, column, polarity)
-  saveRDS(convert_result, annotations_rds)
+  convert_result <- cached
 } else {
-  convert_result <- msdial_to_notame(in_xlsx, out_xlsx, sample_type_rules = sample_type_rules)
+  convert_result <- if (input_mode == "xcms") {
+    xcms_to_notame(in_feature_table, in_sample_sheet, out_xlsx, column, polarity,
+                   fill_table_csv = if (in_fill_table != "") in_fill_table)
+  } else {
+    msdial_to_notame(in_xlsx, out_xlsx, sample_type_rules = sample_type_rules)
+  }
+  convert_result$cache_key <- cache_key
   saveRDS(convert_result, annotations_rds)
 }
 
@@ -866,6 +394,19 @@ message("==> Pre-correction feature filtering")
 
 data    <- mark_nas(data, value = 0)
 n_before <- nrow(data)
+
+# Gap-fill mask (XCMS input with IN_FILL_TABLE; NULL otherwise). Gap-filled
+# values stay in the data as measured values, but every detection-based
+# filter and report below counts them as not detected (detected_matrix()).
+FILLED <- convert_result$filled
+if (!is.null(FILLED)) {
+  if (!all(rownames(data) %in% rownames(FILLED)) || !all(colnames(data) %in% colnames(FILLED)))
+    stop("Gap-fill mask does not line up with the imported data (Feature_ID/Sample_ID); set FORCE_RECONVERT=TRUE.")
+  present <- !is.na(assay(data))
+  n_filled <- sum(present & FILLED[rownames(data), colnames(data)])
+  message(sprintf("==> Gap-fill table: %d of %d present values (%.1f%%) are gap-filled -- kept as values, not counted as detected",
+                  n_filled, sum(present), 100 * n_filled / max(sum(present), 1)))
+}
 
 # Blank filter
 if (!is.na(BLANK_RATIO)) {
@@ -903,7 +444,7 @@ data <- data[, !colData(data)$QC %in% c("Blank", "Wash", "Cond", "MSe", "MS2", "
   if (!is.na(low_int_cutoff)) {
     data <- data[int_quantile >= low_int_cutoff, ]
     cat(sprintf("Low-intensity filter (p%.0f < %.4g): removed %d features\n",
-                LOW_INT_PERCENTILE * 100, low_int_cutoff, nrow(data) - n_after_blank))
+                LOW_INT_PERCENTILE * 100, low_int_cutoff, n_after_blank - nrow(data)))
   }
 }
 n_after_lowint <- nrow(data)
@@ -925,7 +466,7 @@ for (qc_group in c("QC", "ltQC")) {
   qc_cols <- which(colData(data)$QC == qc_group)
   if (length(qc_cols) == 0) next
   mat_qc    <- assay(data)[, qc_cols, drop = FALSE]
-  detect_qc <- colMeans(mat_qc > 0 & !is.na(mat_qc))
+  detect_qc <- colMeans(detected_matrix(data, FILLED)[, qc_cols, drop = FALSE] & !is.na(mat_qc) & mat_qc > 0)
   bad_qc    <- qc_cols[detect_qc < MIN_QC_SAMPLE_DETECTION]
   if (length(bad_qc) > 0) {
     bad_names <- colData(data)$Sample_ID[bad_qc]
@@ -958,7 +499,7 @@ for (qc_group in c("QC", "ltQC")) {
 if (MIN_SAMPLE_DETECTION > 0) {
   samp_cols    <- which(colData(data)$QC == "Sample")
   mat_samp     <- assay(data)[, samp_cols, drop = FALSE]
-  detect_samp  <- colMeans(mat_samp > 0 & !is.na(mat_samp))
+  detect_samp  <- colMeans(detected_matrix(data, FILLED)[, samp_cols, drop = FALSE] & !is.na(mat_samp) & mat_samp > 0)
   bad_samp     <- samp_cols[detect_samp < MIN_SAMPLE_DETECTION]
   if (length(bad_samp) > 0) {
     bad_samp_names <- colData(data)$Sample_ID[bad_samp]
@@ -998,14 +539,19 @@ if (QC_OUTLIER_MAD_K > 0) {
   }
 }
 
-# QC detection filter
-data <- flag_detection(data, qc_limit = QC_DETECTION_LIMIT)
-data <- drop_flagged(data)
+# QC detection filter (notame's flag_detection(), run on a copy where
+# gap-filled values are blanked so they don't count as detected)
+det_view <- data
+assay(det_view, 1)[!detected_matrix(data, FILLED)] <- NA
+det_view <- drop_flagged(flag_detection(det_view, qc_limit = QC_DETECTION_LIMIT))
+data <- data[rownames(det_view), ]
+rowData(data)$Detection_rate_QC <- rowData(det_view)$Detection_rate_QC
+rm(det_view)
 n_after_qc <- nrow(data)
 
 # Biological sample detection filter
 sample_idx  <- which(colData(data)$QC == "Sample")
-detect_rate <- rowMeans(!is.na(assay(data)[, sample_idx, drop = FALSE]))
+detect_rate <- rowMeans(detected_matrix(data, FILLED)[, sample_idx, drop = FALSE])
 data        <- data[detect_rate >= SAMPLE_DETECTION_LIMIT, ]
 n_after_sample <- nrow(data)
 
@@ -1033,9 +579,10 @@ n_after_zerovar <- nrow(data)
 if (MIN_BATCH_DETECTION > 0) {
   cd_batch  <- as.data.frame(colData(data))
   batches   <- unique(cd_batch$Batch)
+  det       <- detected_matrix(data, FILLED)
   batch_det <- do.call(cbind, lapply(batches, function(b) {
     idx <- which(cd_batch$Batch == b)
-    rowSums(!is.na(assay(data)[, idx, drop = FALSE]))
+    rowSums(det[, idx, drop = FALSE])
   }))
   pass_batches <- apply(batch_det, 1, function(x) all(x >= MIN_BATCH_DETECTION))
   data <- data[pass_batches, ]
@@ -1056,9 +603,10 @@ n_after_batchdet <- nrow(data)
 if (MIN_BATCH_DETECTION_FRAC > 0) {
   cd_batch_frac  <- as.data.frame(colData(data))
   batches_frac   <- unique(cd_batch_frac$Batch)
+  det            <- detected_matrix(data, FILLED)
   batch_det_frac <- do.call(cbind, lapply(batches_frac, function(b) {
     idx <- which(cd_batch_frac$Batch == b)
-    rowMeans(!is.na(assay(data)[, idx, drop = FALSE]))
+    rowMeans(det[, idx, drop = FALSE])
   }))
   pass_batches_frac <- apply(batch_det_frac, 1,
                               function(x) mean(x >= MIN_BATCH_DETECTION_FRAC) >= MIN_BATCH_PASS_FRAC)
@@ -1066,23 +614,10 @@ if (MIN_BATCH_DETECTION_FRAC > 0) {
 }
 n_after_batchdetfrac <- nrow(data)
 
-# Pre-imputation QC-RSD filter (per batch; pass = acceptable RSD in >= 1 batch)
+# Pre-imputation QC-RSD filter: removed if QC RSD > QC_RSD_FILTER in >= 50%
+# of the batches where it can be evaluated (see qc_rsd_filter_keep()).
 if (!is.na(QC_RSD_FILTER)) {
-  cd_pre  <- as.data.frame(colData(data))
-  batches <- unique(cd_pre$Batch)
-  rsd_mat <- do.call(cbind, lapply(batches, function(b) {
-    idx <- which(cd_pre$QC == "QC" & cd_pre$Batch == b)
-    if (length(idx) < 2) return(rep(NA_real_, nrow(data)))
-    apply(assay(data)[, idx, drop = FALSE], 1, function(x) {
-      x <- x[!is.na(x)]
-      med <- median(x)
-      if (length(x) < 2 || med <= 0) return(NA_real_)
-      mad(x) / med
-    })
-  }))
-  colnames(rsd_mat) <- as.character(batches)
-  passes_any <- apply(rsd_mat, 1, function(r) any(is.na(r) | r <= QC_RSD_FILTER))
-  data <- data[passes_any, ]
+  data <- data[qc_rsd_filter_keep(data, QC_RSD_FILTER), ]
 }
 n_after_qcrsd <- nrow(data)
 
@@ -1099,7 +634,7 @@ filter_log <- data.frame(
     "Zero variance",
     if (MIN_BATCH_DETECTION > 0) sprintf("Per-batch detection (>= %d per batch)", MIN_BATCH_DETECTION) else "Per-batch detection (disabled)",
     if (MIN_BATCH_DETECTION_FRAC > 0) sprintf("Per-batch detection (>= %.0f%% per batch)", MIN_BATCH_DETECTION_FRAC * 100) else "Per-batch detection, fraction (disabled)",
-    if (!is.na(QC_RSD_FILTER)) sprintf("QC-RSD filter (<= %.0f%% in >= 1 batch)", QC_RSD_FILTER * 100) else "QC-RSD filter (disabled)"
+    if (!is.na(QC_RSD_FILTER)) sprintf("QC-RSD filter (> %.0f%% in >= 50%% of evaluable batches removed)", QC_RSD_FILTER * 100) else "QC-RSD filter (disabled)"
   ),
   features_removed = c(
     n_before             - n_after_blank,
@@ -1120,8 +655,10 @@ cat("\n--- Pre-filtering summary ---\n")
 print(filter_log, row.names = FALSE)
 write.csv(filter_log, file.path(interdir, "prefilter_log.csv"), row.names = FALSE)
 
-bq <- report_batch_summary(data, file = file.path(interdir, "batch_summary.csv"))
-report_sample_detection(data, file = file.path(interdir, "sample_detection_rate.csv"))
+bq <- report_batch_summary(data, file = file.path(interdir, "batch_summary.csv"),
+                           detected = detected_matrix(data, FILLED))
+report_sample_detection(data, file = file.path(interdir, "sample_detection_rate.csv"),
+                        detected = detected_matrix(data, FILLED))
 
 # Merge in how many samples (by type) were removed per batch during the
 # filtering above -- detection-rate and multivariate-outlier checks combined
@@ -1181,48 +718,37 @@ if (!is.na(MAX_BATCH_MISSINGNESS)) {
 }
 
 # Run parameters, kept as a data.frame so the same values can be written to
-# run_parameters.txt and embedded in each method's Settings sheet.
-run_params <- list(
-  "Run timestamp"           = format(Sys.time(), "%Y-%m-%d %H:%M:%S"),
-  "CONFIG_FILE"             = if (config_file == "") "(none)" else config_file,
-  "INPUT_MODE"              = input_mode,
-  "IN_XLSX"                 = if (input_mode == "msdial") in_xlsx else "(n/a)",
-  "IN_FEATURE_TABLE"        = if (input_mode == "xcms") in_feature_table else "(n/a)",
-  "IN_SAMPLE_SHEET"         = if (input_mode == "xcms") in_sample_sheet else "(n/a)",
-  "COLUMN"                  = column,
-  "POLARITY"                = polarity,
-  "CORRECTION_METHODS"      = paste(CORRECTION_METHODS, collapse = ", "),
-  "QC_DETECTION_LIMIT"      = QC_DETECTION_LIMIT,
-  "SAMPLE_DETECTION_LIMIT"  = SAMPLE_DETECTION_LIMIT,
-  "BLANK_RATIO"             = BLANK_RATIO,
-  "LOW_INT_FILTER"          = if (!is.na(LOW_INT_FILTER)) LOW_INT_FILTER else "(disabled)",
-  "LOW_INT_FILTER_FRAC"     = LOW_INT_FILTER_FRAC,
-  "LOW_INT_PERCENTILE"      = LOW_INT_PERCENTILE,
-  "LOW_INT_CUTOFF"          = if (!is.na(low_int_cutoff)) low_int_cutoff else "(disabled)",
-  "MIN_QC_SAMPLE_DETECTION" = MIN_QC_SAMPLE_DETECTION,
-  "MIN_SAMPLE_DETECTION"    = MIN_SAMPLE_DETECTION,
-  "QC_OUTLIER_MAD_K"        = QC_OUTLIER_MAD_K,
-  "QC_OUTLIER_MIN_N"        = QC_OUTLIER_MIN_N,
-  "MIN_BATCH_DETECTION"     = MIN_BATCH_DETECTION,
-  "MIN_BATCH_DETECTION_FRAC" = MIN_BATCH_DETECTION_FRAC,
-  "MIN_BATCH_PASS_FRAC"      = MIN_BATCH_PASS_FRAC,
-  "MAX_BATCH_MISSINGNESS"    = if (!is.na(MAX_BATCH_MISSINGNESS)) MAX_BATCH_MISSINGNESS else "(disabled)",
-  "QC_RSD_FILTER"           = if (!is.na(QC_RSD_FILTER)) QC_RSD_FILTER else "(disabled)",
-  "RSD_THRESHOLD"           = RSD_THRESHOLD,
-  "RUV_K"                   = RUV_K,
-  "SERRF_NUM"               = SERRF_NUM,
-  "LOESS_QC_SPAN"           = LOESS_QC_SPAN,
-  "LOESS_SAMPLE_SPAN"       = LOESS_SAMPLE_SPAN,
-  "DRIFT_SAMPLE_MIN_OBS"    = DRIFT_SAMPLE_MIN_OBS,
-  "CORDBAT_REF_BATCH"       = if (is.null(CORDBAT_REF_BATCH)) "(auto)" else CORDBAT_REF_BATCH,
-  "NORMALIZATION"           = NORMALIZATION,
-  "N_CORES"                 = if (n_cores_env == "") paste(parallel::detectCores() - 1, "(auto)") else n_cores_env
+# run_parameters.txt and embedded in each method's Settings sheet. Built from
+# KNOWN_CONFIG_KEYS (R/config.R), so every setting is recorded with its
+# resolved value -- add a new setting there and it shows up here too.
+resolved_param <- function(key) {
+  switch(key,
+    IN_XLSX           = if (input_mode == "msdial") in_xlsx else "(n/a)",
+    IN_FEATURE_TABLE  = if (input_mode == "xcms") in_feature_table else "(n/a)",
+    IN_SAMPLE_SHEET   = if (input_mode == "xcms") in_sample_sheet else "(n/a)",
+    IN_FILL_TABLE     = if (input_mode != "xcms") "(n/a)" else if (in_fill_table == "") "(none)" else in_fill_table,
+    PROJECT_FOLDER    = project_folder,
+    COLUMN            = column,
+    POLARITY          = polarity,
+    N_CORES           = if (N_CORES_ENV == "") paste(N_CORES, "(auto)") else N_CORES,
+    sample_type_rules = if (is.null(config$sample_type_rules)) "(built-in defaults)" else
+                          paste(vapply(sample_type_rules, function(r) paste0(r$pattern, "->", r$type), ""),
+                                collapse = "; "),
+    format_param_value(get(key, envir = globalenv())))
+}
+run_params <- c(
+  list("Run timestamp"  = format(Sys.time(), "%Y-%m-%d %H:%M:%S"),
+       "Pipeline commit" = pipeline_commit(),
+       "CONFIG_FILE"    = if (config_file == "") "(none)" else config_file,
+       "INPUT_MODE"     = input_mode),
+  setNames(lapply(KNOWN_CONFIG_KEYS, resolved_param), KNOWN_CONFIG_KEYS),
+  list("LOW_INT_CUTOFF (resolved)" = if (!is.na(low_int_cutoff)) low_int_cutoff else "(disabled)")
 )
 run_params_df <- data.frame(Parameter = names(run_params),
                             Value     = unlist(run_params, use.names = FALSE),
                             stringsAsFactors = FALSE)
 
-writeLines(sprintf("%-24s%s", paste0(run_params_df$Parameter, ":"), run_params_df$Value),
+writeLines(sprintf("%-28s%s", paste0(run_params_df$Parameter, ":"), run_params_df$Value),
            file.path(interdir, "run_parameters.txt"))
 
 # Sanity check: injection order must be finite for all samples
@@ -1240,6 +766,8 @@ if (any(bad_inj)) {
 # ─────────────────────────────────────────────────────────────────────────────
 # 3) CORRECTION & OUTPUT (per method)
 # ─────────────────────────────────────────────────────────────────────────────
+
+dir.create(output_dir, showWarnings = FALSE, recursive = TRUE)
 
 # Pre-correction QC plots
 if (SAVE_PRE_CORRECTION_PLOTS) {
@@ -1272,10 +800,11 @@ raw_ref <- tryCatch({
 })
 
 # Uncorrected baseline QC metrics
-save_correction_summary(assess_quality(clamp_nonpositive(data, "(uncorrected)")), method = "uncorrected",
-                        interdir = interdir, raw_ref = raw_ref, n_floored = count_nonpositive(data))
+tryCatch(
+  save_correction_summary(assess_quality(clamp_nonpositive(data, "(uncorrected)")), method = "uncorrected",
+                          interdir = interdir, raw_ref = raw_ref, n_floored = count_nonpositive(data)),
+  error = function(e) message("WARNING: uncorrected baseline metrics failed: ", conditionMessage(e)))
 
-dir.create(output_dir, showWarnings = FALSE, recursive = TRUE)
 write.csv(as.data.frame(colData(data)), file.path(output_dir, "sample_metadata.csv"), row.names = FALSE)
 
 run_log <- new_run_log()
@@ -1298,6 +827,7 @@ params <- list(
   spline_qc_spar = SPLINE_QC_SPAR, spline_sample_spar = SPLINE_SAMPLE_SPAR,
   drift_sample_min_obs = DRIFT_SAMPLE_MIN_OBS,
   min_qc_per_batch = DRIFT_MIN_QC_PER_BATCH, min_ltqc_validate = DRIFT_MIN_LTQC_VALIDATE,
+  min_qc_coverage = DRIFT_MIN_QC_COVERAGE,
   drift_hybrid_validate = DRIFT_HYBRID_VALIDATE,
   loess_qc_cv_spans = LOESS_QC_CV_SPANS, huber_qc_cv_ks = HUBER_QC_CV_KS,
   spline_qc_cv_spars = SPLINE_QC_CV_SPARS,
@@ -1305,7 +835,7 @@ params <- list(
   auto_sample_loess_spans = AUTO_SAMPLE_LOESS_SPANS, auto_sample_huber_ks = AUTO_SAMPLE_HUBER_KS,
   auto_sample_spline_spars = AUTO_SAMPLE_SPLINE_SPARS,
   auto_min_qc_per_batch = AUTO_MIN_QC_PER_BATCH, auto_min_ltqc_validate = AUTO_MIN_LTQC_VALIDATE,
-  auto_min_cv_obs = AUTO_MIN_CV_OBS,
+  auto_min_cv_obs = AUTO_MIN_CV_OBS, auto_min_improvement = AUTO_MIN_IMPROVEMENT,
   combat_mean_only = COMBAT_MEAN_ONLY, combat_par_prior = COMBAT_PAR_PRIOR, sva_n_sv = SVA_N_SV,
   ruv_k = RUV_K, cordbat_ref_batch = CORDBAT_REF_BATCH,
   waveica_alpha = WAVEICA_ALPHA, waveica_cutoff = WAVEICA_CUTOFF, waveica_k = WAVEICA_K, waveica_wf = WAVEICA_WF,
@@ -1313,7 +843,7 @@ params <- list(
   waveica_v1_wf = WAVEICA_V1_WF, waveica_v1_k = WAVEICA_V1_K, waveica_v1_t = WAVEICA_V1_T,
   waveica_v1_t2 = WAVEICA_V1_T2, waveica_v1_alpha = WAVEICA_V1_ALPHA,
   waveica_v1_eval_group = WAVEICA_V1_EVAL_GROUP,
-  serrf_num_eff = serrf_num_eff
+  serrf_num_eff = serrf_num_eff, n_cores = N_CORES
 )
 
 for (method in CORRECTION_METHODS) {
@@ -1323,6 +853,7 @@ for (method in CORRECTION_METHODS) {
 
   method_out   <- file.path(output_dir, sanitize_method_id(method))
   method_start <- Sys.time()
+  set.seed(SEED)  # same random stream for every method, regardless of run order
   dir.create(file.path(method_out, "QC_plots"), showWarnings = FALSE, recursive = TRUE)
 
   result <- tryCatch({
@@ -1341,129 +872,145 @@ for (method in CORRECTION_METHODS) {
 
   if (is.null(result)) next
 
-  combined <- result$post
-  obs_mask <- result$obs_mask
+  # Everything after the correction (metrics, normalisation, outputs) is also
+  # guarded: an error here marks only this method as failed, not the run.
+  n_out <- tryCatch({
+    combined <- result$post
+    obs_mask <- result$obs_mask
 
-  # Same floor for every method, applied before any metric or output is
-  # computed, so all methods are evaluated and written on the same valid data.
-  # Non-positive values can come from any correction (WaveICA notably), and
-  # log-based metrics would otherwise silently drop or distort them.
-  n_floored <- count_nonpositive(combined)
-  combined  <- clamp_nonpositive(combined, paste0("(", method, ")"))
+    # Same floor for every method, applied before any metric or output is
+    # computed, so all methods are evaluated and written on the same valid data.
+    # Non-positive values can come from any correction (WaveICA notably), and
+    # log-based metrics would otherwise silently drop or distort them.
+    n_floored <- count_nonpositive(combined)
+    combined  <- clamp_nonpositive(combined, paste0("(", method, ")"))
 
-  # drift_method=auto's per-batch candidate selection (one row per batch x
-  # candidate: CV score, ltQC/Sample D-ratio, which one was selected) --
-  # otherwise only ever visible in the console log, not saved anywhere.
-  if (!is.null(result$drift_log)) {
-    write.csv(result$drift_log, file.path(method_out, "auto_drift_selection.csv"), row.names = FALSE)
-  }
-
-  # batch_method=combat's own parameter search (mean.only/par.prior, one row
-  # per candidate tried: D-ratio, whether selected, and how many/which
-  # feature(s) ComBat produced non-finite output for and had reverted to
-  # their pre-ComBat value -- see revert_nonfinite_combat() in
-  # R/correction_methods.R) -- same rationale as auto_drift_selection.csv
-  # above, extended to cover ComBat's search, which previously had no file
-  # record at all.
-  n_reverted <- 0L
-  if (!is.null(result$batch_log)) {
-    write.csv(result$batch_log, file.path(method_out, "combat_selection.csv"), row.names = FALSE)
-    sel <- result$batch_log[result$batch_log$selected, , drop = FALSE]
-    if (nrow(sel) > 0) n_reverted <- sum(sel$n_reverted)
-  }
-
-  # Optional post-correction normalisation for dilution effects
-  if (NORMALIZATION == "pqn") {
-    tryCatch({
-      suppressPackageStartupMessages(library(pmp))
-      classes    <- colData(combined)$QC
-      qc_present <- any(classes == "QC")
-      combined   <- pqn_normalisation(df = combined, classes = classes,
-                                      qc_label = if (qc_present) "QC" else NULL)
-      message("==> PQN normalisation applied (reference: ",
-              if (qc_present) "pooled QC" else "median of samples", ")")
-    }, error = function(e) {
-      message("WARNING: PQN normalisation failed: ", conditionMessage(e))
-    })
-  }
-
-  tryCatch(
-    save_QC_plots(combined, prefix = file.path(method_out, "QC_plots/post_correction_"), id = "Sample_ID",
-                  perplexity = safe_perplexity(ncol(combined))),
-    error = function(e) message("WARNING: save_QC_plots failed (", method, "): ", conditionMessage(e))
-  )
-
-  combined <- assess_quality(combined)
-  save_correction_summary(combined, method = method, interdir = interdir, obs_mask = obs_mask, raw_ref = raw_ref,
-                          n_floored = n_floored, n_reverted = n_reverted)
-  report_batch_summary(combined, file = file.path(method_out, "batch_summary_post_correction.csv"))
-
-  # Drop RUV W-factor columns from final output
-  w_cols <- grep("^W_", colnames(colData(combined)), value = TRUE)
-  if (length(w_cols) > 0)
-    colData(combined) <- colData(combined)[, !colnames(colData(combined)) %in% w_cols]
-
-  message("==> Writing output: ", method)
-  combined <- add_batch_qc_metrics(combined)
-
-  # Settings sheet content for this method: global run parameters plus the
-  # method and feature-set context for this particular workbook.
-  method_settings_df <- function(feature_set_label) {
-    rbind(run_params_df,
-          data.frame(Parameter = c("CORRECTION_METHOD", "FEATURE_SET"),
-                     Value     = c(method, feature_set_label),
-                     stringsAsFactors = FALSE))
-  }
-
-  # Helper: write the full (uncompressed) and clustered (compressed) results
-  # workbooks for a given SE.
-  write_outputs <- function(se, suffix, feature_set_label) {
-    settings_df <- method_settings_df(feature_set_label)
-    write_results_workbook(se, feature_annotations, settings_df,
-                            file = file.path(method_out, paste0("results_full", suffix, ".xlsx")))
-    # corr_thresh raised from notame's default (0.9) to 0.95 -- we'd rather
-    # leave two same-compound features unclustered than risk merging two
-    # distinct ones; rt_window/d_thresh left at notame's defaults (1s /
-    # 0.8), which already bias the same direction (see --help discussion).
-    se_c <- tryCatch(compress_clusters(cluster_features(se, all_features = TRUE, corr_thresh = 0.95)),
-                     error = function(e) { message("WARNING: clustering failed: ", conditionMessage(e)); NULL })
-    if (!is.null(se_c)) {
-      write_results_workbook(se_c, feature_annotations, settings_df,
-                              file = file.path(method_out, paste0("results_clustered", suffix, ".xlsx")))
+    # drift_method=auto's per-batch candidate selection (one row per batch x
+    # candidate: CV score, ltQC/Sample D-ratio, which one was selected) --
+    # otherwise only ever visible in the console log, not saved anywhere.
+    if (!is.null(result$drift_log)) {
+      write.csv(result$drift_log, file.path(method_out, "auto_drift_selection.csv"), row.names = FALSE)
     }
-  }
 
-  # Full feature set
-  write_outputs(combined, "", "All features")
+    # batch_method=combat's parameter search (one row per candidate: D-ratio,
+    # whether selected, features reverted -- see revert_nonfinite_combat()).
+    n_reverted <- 0L
+    if (!is.null(result$batch_log)) {
+      write.csv(result$batch_log, file.path(method_out, "combat_selection.csv"), row.names = FALSE)
+      sel <- result$batch_log[result$batch_log$selected, , drop = FALSE]
+      if (nrow(sel) > 0) n_reverted <- sum(sel$n_reverted)
+    }
 
-  # Global QC-RSD filter
-  rsd_suffix <- paste0("_rsd", round(RSD_THRESHOLD * 100))
-  tryCatch({
-    global_keep <- !is.na(rowData(combined)$RSD_r) & rowData(combined)$RSD_r < RSD_THRESHOLD
-    write_outputs(combined[global_keep, ], rsd_suffix,
-                  sprintf("QC RSD < %.0f%%", RSD_THRESHOLD * 100))
-  }, error = function(e) message("WARNING: global RSD filter export failed (", method, "): ", conditionMessage(e)))
+    # Optional post-correction normalisation for dilution effects
+    if (NORMALIZATION == "pqn") {
+      tryCatch({
+        suppressPackageStartupMessages(library(pmp))
+        classes    <- colData(combined)$QC
+        qc_present <- any(classes == "QC")
+        combined   <- pqn_normalisation(df = combined, classes = classes,
+                                        qc_label = if (qc_present) "QC" else NULL)
+        message("==> PQN normalisation applied (reference: ",
+                if (qc_present) "pooled QC" else "median of samples", ")")
+      }, error = function(e) {
+        message("WARNING: PQN normalisation failed: ", conditionMessage(e))
+      })
+    }
 
-  # Batchwise QC-RSD filter (pass in >= 50% of batches)
-  batch_rsd_cols <- grep("^RSD_r_", colnames(rowData(combined)), value = TRUE)
-  if (length(batch_rsd_cols) > 0) {
+    tryCatch(
+      save_QC_plots(combined, prefix = file.path(method_out, "QC_plots/post_correction_"), id = "Sample_ID",
+                    perplexity = safe_perplexity(ncol(combined))),
+      error = function(e) message("WARNING: save_QC_plots failed (", method, "): ", conditionMessage(e))
+    )
+
+    combined <- assess_quality(combined)
+    spec <- parse_correction_method_spec(method)
+    save_correction_summary(combined, method = method, interdir = interdir, obs_mask = obs_mask, raw_ref = raw_ref,
+                            n_floored = n_floored, n_reverted = n_reverted,
+                            ltqc_used_in_selection = ltqc_used_in_selection(spec, params,
+                                                                            as.data.frame(colData(data))))
+    report_batch_summary(combined, file = file.path(method_out, "batch_summary_post_correction.csv"))
+
+    # Drop RUV W-factor columns from final output
+    w_cols <- grep("^W_", colnames(colData(combined)), value = TRUE)
+    if (length(w_cols) > 0)
+      colData(combined) <- colData(combined)[, !colnames(colData(combined)) %in% w_cols]
+
+    message("==> Writing output: ", method)
+    combined <- add_batch_qc_metrics(combined)
+
+    # Settings sheet content for this method: global run parameters plus the
+    # method and feature-set context for this particular workbook.
+    method_settings_df <- function(feature_set_label) {
+      rbind(run_params_df,
+            data.frame(Parameter = c("CORRECTION_METHOD", "FEATURE_SET"),
+                       Value     = c(method, feature_set_label),
+                       stringsAsFactors = FALSE))
+    }
+
+    # Helper: write the full (uncompressed) and clustered (compressed) results
+    # workbooks for a given SE.
+    write_outputs <- function(se, suffix, feature_set_label) {
+      settings_df <- method_settings_df(feature_set_label)
+      write_results_workbook(se, feature_annotations, settings_df,
+                              file = file.path(method_out, paste0("results_full", suffix, ".xlsx")))
+      # corr_thresh raised from notame's default (0.9) to 0.95 -- we'd rather
+      # leave two same-compound features unclustered than risk merging two
+      # distinct ones; rt_window/d_thresh left at notame's defaults (1s /
+      # 0.8), which already bias the same direction (see --help discussion).
+      se_c <- tryCatch(compress_clusters(cluster_features(se, all_features = TRUE, corr_thresh = 0.95)),
+                       error = function(e) { message("WARNING: clustering failed: ", conditionMessage(e)); NULL })
+      if (!is.null(se_c)) {
+        write_results_workbook(se_c, feature_annotations, settings_df,
+                                file = file.path(method_out, paste0("results_clustered", suffix, ".xlsx")))
+      }
+    }
+
+    # Full feature set
+    write_outputs(combined, "", "All features")
+
+    # Global QC-RSD filter
+    rsd_suffix <- paste0("_rsd", round(RSD_THRESHOLD * 100))
     tryCatch({
-      batch_rsd_mat <- as.matrix(as.data.frame(rowData(combined))[, batch_rsd_cols, drop = FALSE])
-      frac_passing  <- rowMeans(batch_rsd_mat < RSD_THRESHOLD, na.rm = TRUE)
-      write_outputs(combined[!is.na(frac_passing) & frac_passing >= 0.5, ],
-                    paste0("_batchrsd", round(RSD_THRESHOLD * 100)),
-                    sprintf("Per-batch QC RSD < %.0f%% in >= 50%% of batches", RSD_THRESHOLD * 100))
-    }, error = function(e) message("WARNING: batchwise RSD filter export failed (", method, "): ", conditionMessage(e)))
+      global_keep <- !is.na(rowData(combined)$RSD_r) & rowData(combined)$RSD_r < RSD_THRESHOLD
+      write_outputs(combined[global_keep, ], rsd_suffix,
+                    sprintf("QC RSD < %.0f%%", RSD_THRESHOLD * 100))
+    }, error = function(e) message("WARNING: global RSD filter export failed (", method, "): ", conditionMessage(e)))
+
+    # Batchwise QC-RSD filter (pass in >= 50% of batches)
+    batch_rsd_cols <- grep("^RSD_r_", colnames(rowData(combined)), value = TRUE)
+    if (length(batch_rsd_cols) > 0) {
+      tryCatch({
+        batch_rsd_mat <- as.matrix(as.data.frame(rowData(combined))[, batch_rsd_cols, drop = FALSE])
+        frac_passing  <- rowMeans(batch_rsd_mat < RSD_THRESHOLD, na.rm = TRUE)
+        write_outputs(combined[!is.na(frac_passing) & frac_passing >= 0.5, ],
+                      paste0("_batchrsd", round(RSD_THRESHOLD * 100)),
+                      sprintf("Per-batch QC RSD < %.0f%% in >= 50%% of batches", RSD_THRESHOLD * 100))
+      }, error = function(e) message("WARNING: batchwise RSD filter export failed (", method, "): ", conditionMessage(e)))
+    }
+    nrow(combined)
+  }, error = function(e) {
+    message("ERROR after correction in method '", method, "': ", conditionMessage(e))
+    message("Skipping the rest of this method (its output folder may be incomplete).")
+    conditionMessage(e)
+  })
+  if (is.character(n_out)) {
+    # keep a half-finished method out of the ranking
+    unlink(file.path(interdir, paste0("qc_summary_", sanitize_method_id(method), ".csv")))
+    run_log <- log_method_result(run_log, method, "failed",
+                                 as.numeric(difftime(Sys.time(), method_start, units = "secs")),
+                                 error = paste("after correction:", n_out))
+    next
   }
 
   run_log <- log_method_result(run_log, method, "success",
                                 as.numeric(difftime(Sys.time(), method_start, units = "secs")),
-                                n_features = nrow(combined))
+                                n_features = n_out)
 }
 
 run_log_df <- write_run_log(run_log, interdir)
 
-compare_corrections(interdir, output_dir)
+tryCatch(compare_corrections(interdir, output_dir),
+         error = function(e) message("WARNING: method comparison failed: ", conditionMessage(e)))
 
 primary_input <- if (input_mode == "xcms") in_feature_table else in_xlsx
 tryCatch(

@@ -87,7 +87,7 @@ check_waveica_k_list <- function(problems, name, values, min = NULL) {
   problems
 }
 
-run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sample_sheet,
+run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sample_sheet, in_fill_table = "",
                                   project_folder, column, polarity,
                                   correction_methods, normalization,
                                   qc_detection_limit, sample_detection_limit,
@@ -97,10 +97,11 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
                                   qc_outlier_mad_k, qc_outlier_min_n,
                                   rsd_threshold, ruv_k, serrf_num, loess_qc_span,
                                   loess_sample_span, drift_sample_min_obs,
-                                  drift_min_qc_per_batch, drift_min_ltqc_validate,
+                                  drift_min_qc_per_batch, drift_min_ltqc_validate, drift_min_qc_coverage,
                                   auto_loess_spans, auto_huber_ks, auto_spline_spars,
                                   auto_sample_loess_spans, auto_sample_huber_ks, auto_sample_spline_spars,
                                   auto_min_qc_per_batch, auto_min_ltqc_validate, auto_min_cv_obs,
+                                  auto_min_improvement,
                                   huber_qc_k, huber_sample_k, sva_n_sv,
                                   spline_qc_spar, spline_sample_spar,
                                   loess_qc_cv_spans, huber_qc_cv_ks, spline_qc_cv_spars,
@@ -110,6 +111,8 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
                                   combat_mean_only, combat_par_prior,
                                   blank_ratio, low_int_filter, qc_rsd_filter,
                                   save_pre_correction_plots,
+                                  force_reconvert = FALSE, drift_hybrid_validate = TRUE,
+                                  n_cores = 1L, seed = 42L,
                                   config_file = "", raw_sample_type_rules = NULL) {
   problems <- character(0)
 
@@ -153,6 +156,13 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
       problems <- c(problems, paste0("IN_SAMPLE_SHEET does not exist: ", in_sample_sheet))
     } else if (!grepl("\\.xlsx$", in_sample_sheet, ignore.case = TRUE)) {
       problems <- c(problems, paste0("IN_SAMPLE_SHEET must be an .xlsx file: ", in_sample_sheet))
+    }
+    if (in_fill_table != "") {
+      if (!file.exists(in_fill_table)) {
+        problems <- c(problems, paste0("IN_FILL_TABLE does not exist: ", in_fill_table))
+      } else if (!grepl("\\.csv$", in_fill_table, ignore.case = TRUE)) {
+        problems <- c(problems, paste0("IN_FILL_TABLE must be a .csv file: ", in_fill_table))
+      }
     }
   }
 
@@ -210,6 +220,7 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
   problems <- check_numeric(problems, "SERRF_NUM",               serrf_num,              min = 1)
   problems <- check_numeric(problems, "DRIFT_SAMPLE_MIN_OBS",    drift_sample_min_obs,   min = 4)
   problems <- check_numeric(problems, "DRIFT_MIN_QC_PER_BATCH",  drift_min_qc_per_batch, min = 1)
+  problems <- check_numeric(problems, "DRIFT_MIN_QC_COVERAGE",   drift_min_qc_coverage,  min = 0, max = 1)
   problems <- check_numeric(problems, "DRIFT_MIN_LTQC_VALIDATE", drift_min_ltqc_validate, min = 2)
   problems <- check_numeric_list(problems, "AUTO_LOESS_SPANS",        auto_loess_spans,        min = 0, max = 1)
   problems <- check_numeric_list(problems, "AUTO_HUBER_KS",           auto_huber_ks,           min = 0)
@@ -220,6 +231,7 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
   problems <- check_numeric(problems, "AUTO_MIN_QC_PER_BATCH",  auto_min_qc_per_batch,  min = 1)
   problems <- check_numeric(problems, "AUTO_MIN_LTQC_VALIDATE", auto_min_ltqc_validate, min = 2)
   problems <- check_numeric(problems, "AUTO_MIN_CV_OBS",        auto_min_cv_obs,        min = 4)
+  problems <- check_numeric(problems, "AUTO_MIN_IMPROVEMENT",   auto_min_improvement,   min = 0, max = 1)
   problems <- check_numeric(problems, "HUBER_QC_K",     huber_qc_k,     min = 0)
   problems <- check_numeric(problems, "HUBER_SAMPLE_K", huber_sample_k, min = 0)
   problems <- check_numeric(problems, "SVA_N_SV", sva_n_sv, min = 0, allow_na = TRUE)
@@ -245,6 +257,12 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
 
   # Logical parameters
   if (is.na(save_pre_correction_plots)) problems <- c(problems, "SAVE_PRE_CORRECTION_PLOTS must be TRUE or FALSE")
+  if (is.na(force_reconvert))           problems <- c(problems, "FORCE_RECONVERT must be TRUE or FALSE")
+  if (is.na(drift_hybrid_validate))     problems <- c(problems, "DRIFT_HYBRID_VALIDATE must be TRUE or FALSE")
+
+  # Runtime
+  problems <- check_numeric(problems, "N_CORES", n_cores, min = 1)
+  problems <- check_numeric(problems, "SEED",    seed)
 
   if (length(problems) > 0) {
     stop("Preflight checks failed (", length(problems), "):\n  - ",

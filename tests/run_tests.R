@@ -1,0 +1,182 @@
+# Minimal unit tests for core helpers. No test framework needed:
+#   Rscript tests/run_tests.R          (from the repository root)
+# Needs SummarizedExperiment, MASS and openxlsx -- not the full pipeline
+# package set (see tests/smoke_test.sh for an end-to-end run).
+
+suppressPackageStartupMessages({
+  library(SummarizedExperiment)
+  library(openxlsx)
+})
+for (f in c("R/config.R", "R/method_spec.R", "R/notame_format.R", "R/msdial_to_notame.R",
+            "R/qc_metrics.R", "R/drift_correction.R", "R/correction_methods.R", "R/xcms_to_notame.R"))
+  source(f)
+source("tests/make_synthetic_msdial.R")
+
+n_fail <- 0L
+check <- function(desc, ok) {
+  ok <- isTRUE(ok)
+  cat(if (ok) "PASS " else "FAIL ", desc, "\n", sep = "")
+  if (!ok) n_fail <<- n_fail + 1L
+}
+
+# Small SE: features x samples with given types/batches/injection order.
+make_se <- function(mat, type, batch, inj = seq_along(type)) {
+  rownames(mat) <- paste0("f", seq_len(nrow(mat)))
+  colnames(mat) <- paste0("s", seq_along(type))
+  SummarizedExperiment(list(abundances = mat),
+                       colData = DataFrame(Sample_ID = colnames(mat), QC = type, Batch = batch,
+                                           Injection_order = inj))
+}
+
+# ── Run order across batches ────────────────────────────────────────────────
+check("natural batch order puts B2 before B10",
+      identical(global_run_order(c("B10", "B2", "B1"), c(1, 1, 1)), c(3L, 2L, 1L)))
+check("batch acquisition date beats batch name",
+      identical(global_run_order(c("B1", "B2"), c(1, 1), c("2026-02-01", "2026-01-01")), c(2L, 1L)))
+
+# ── QC_RSD_FILTER ───────────────────────────────────────────────────────────
+type  <- c("QC", "QC", "QC", "Sample", "QC", "QC", "QC", "Sample", "Sample", "Sample")
+batch <- c(rep("A", 4), rep("B", 4), rep("C", 2))  # C has no QC: not evaluable
+mat <- rbind(
+  good  = c(100, 101, 99, 50, 100, 102, 98, 50, 50, 50),
+  noisy = c(100, 300, 20, 50, 100, 400, 10, 50, 50, 50),
+  half  = c(100, 300, 20, 50, 100, 101, 99, 50, 50, 50)   # fails in 1 of 2 evaluable batches
+)
+keep <- qc_rsd_filter_keep(make_se(mat, type, batch), threshold = 0.2)
+check("QC_RSD_FILTER keeps a stable feature",                    keep[1])
+check("QC_RSD_FILTER removes a feature failing everywhere, despite a QC-less batch", !keep[2])
+check("QC_RSD_FILTER removes a feature failing in 50% of evaluable batches",        !keep[3])
+
+# ── Drift correction ────────────────────────────────────────────────────────
+set.seed(1)
+n <- 30; inj <- 1:n
+type <- rep("Sample", n); type[c(seq(1, 26, by = 5), 27)] <- "QC"   # last QC at 27, samples after it
+drift <- exp(seq(0, log(2), length.out = n))
+mat <- outer(exp(rnorm(20, 10)), drift) * exp(matrix(rnorm(20 * n, 0, 0.02), 20))
+se  <- make_se(mat, type, rep("B1", n), inj)
+p <- list(loess_qc_span = 0.75, loess_sample_span = 0.9, huber_qc_k = 1.345, huber_sample_k = 1.345,
+          spline_qc_spar = 0.6, spline_sample_spar = 0.8, drift_sample_min_obs = 10,
+          min_qc_per_batch = 4, min_ltqc_validate = 2, drift_hybrid_validate = TRUE, min_qc_coverage = 0.8,
+          loess_qc_cv_spans = numeric(0), huber_qc_cv_ks = numeric(0), spline_qc_cv_spars = numeric(0))
+qc_rsd <- function(se) median(apply(assay(se, 1)[, colData(se)$QC == "QC"], 1, function(x) sd(x) / mean(x)))
+for (d in c("loess", "huber", "spline")) {
+  out <- suppressMessages(resolve_drift_fn(d, "qc")(se, p))
+  check(sprintf("%s:qc removes most of a known drift (QC CV %.3f -> %.3f)", d, qc_rsd(se), qc_rsd(out)),
+        qc_rsd(out) < qc_rsd(se) / 3)
+}
+out <- suppressMessages(resolve_drift_fn("loess", "qc")(se, p))
+late <- which(inj > 27)
+check("loess corrects samples injected after the last QC (clamped, not skipped)",
+      all(abs(assay(out, 1)[, late] - assay(se, 1)[, late]) > 0))
+
+# Same rule for every fit: no extrapolation past the training range.
+xs <- c(1, 5, 9, 13); ys <- 2^c(10, 10.5, 11, 11.5)
+check("huber and spline hold the correction past the last training point",
+      fit_predict_huber(xs, ys, 30, k = 1.345) == fit_predict_huber(xs, ys, 13, k = 1.345) &&
+      fit_predict_spline(xs, ys, 30, spar = 0.6) == fit_predict_spline(xs, ys, 13, spar = 0.6))
+
+# QC coverage: QCs only in the first half of the batch
+early <- rep("Sample", n); early[c(1, 4, 7, 10, 13)] <- "QC"
+check("QC coverage counts samples between first and last QC",
+      abs(qc_coverage(early, inj) - 8 / 25) < 1e-9 && qc_coverage(type, inj) > 0.8)
+se_early <- make_se(mat, early, rep("B3", n), inj)
+check("loess:qc leaves a batch with poor QC coverage uncorrected",
+      identical(assay(suppressMessages(resolve_drift_fn("loess", "qc")(se_early, p)), 1), assay(se_early, 1)))
+
+no_qc <- make_se(mat, rep("Sample", n), rep("B2", n), inj)
+check("hybrid leaves a batch with no QC and no ltQC uncorrected",
+      identical(assay(suppressMessages(resolve_drift_fn("huber", "hybrid")(no_qc, p)), 1), assay(no_qc, 1)))
+
+# ── drift=auto scoring ──────────────────────────────────────────────────────
+# ltQC sits at a different level than the samples; a curve that follows the
+# drift must still score better than flat (the old error score did not).
+x_s <- seq(1, 60, by = 2); x_l <- c(10, 30, 50)
+d   <- function(x) 2^(x / 60)
+y_s <- 1000 * d(x_s) * exp(rnorm(length(x_s), 0, 0.05)); y_l <- 50 * d(x_l)
+lo  <- function(a, b, n) fit_predict_loess(a, b, n, span = 0.9, family = "symmetric")
+check("auto samples tier: drift-following curve beats flat despite ltQC level offset",
+      holdout_score_feature(x_s, y_s, x_l, y_l, lo) < holdout_score_feature(x_s, y_s, x_l, y_l, fit_predict_flat) / 3)
+sc <- cbind(good = c(0.10, 0.10, NA), bad = c(0.05, NA, NA), flat = c(0.30, 0.50, NA))
+check("auto: a candidate's unfittable features count as flat, not skipped",
+      isTRUE(all.equal(aggregate_candidate_scores(sc)$agg, c(good = 0.10, bad = 0.275, flat = 0.40))))
+check("auto: winner must beat flat by AUTO_MIN_IMPROVEMENT",
+      pick_candidate(c(0.97, 1), 1:2, 2, 0.05) == 2 && pick_candidate(c(0.9, 1), 1:2, 2, 0.05) == 1)
+
+# ── ltqc_used_in_selection ──────────────────────────────────────────────────
+cd <- data.frame(QC = c(rep("QC", 5), "ltQC", "ltQC", rep("Sample", 3), "ltQC", "ltQC", "Sample"),
+                 Batch = c(rep("A", 10), rep("B", 3)),
+                 Injection_order = c(1, 3, 5, 7, 11, 2, 9, 4, 6, 8, 1, 2, 3))
+pp <- c(p, list(combat_mean_only = "auto", combat_par_prior = "true", auto_min_qc_per_batch = 4,
+                auto_min_ltqc_validate = 2, waveica_eval_group = "ltQC", waveica_alpha = 0.05,
+                waveica_cutoff = c(0.1, 0.2), waveica_k = NA, waveica_v1_eval_group = "ltQC",
+                waveica_v1_alpha = 0, waveica_v1_t = 0.05, waveica_v1_k = 20))
+spec <- function(x) parse_correction_method_spec(x)
+check("ltQC flag: combat with auto params",  ltqc_used_in_selection(spec("none:none:combat"), pp, cd))
+check("ltQC flag: combat with fixed params", !ltqc_used_in_selection(spec("none:none:combat"),
+                                                  modifyList(pp, list(combat_mean_only = "true")), cd))
+check("ltQC flag: loess:qc never uses ltQC", !ltqc_used_in_selection(spec("loess:qc:none"), pp, cd))
+check("ltQC flag: hybrid with a QC-poor batch", ltqc_used_in_selection(spec("loess:hybrid:none"), pp, cd))
+check("ltQC flag: waveica search on ltQC",      ltqc_used_in_selection(spec("none:none:waveica"), pp, cd))
+
+# ── Metrics ─────────────────────────────────────────────────────────────────
+ref <- assay(se, 1)[, type == "Sample"]; colnames(ref) <- colData(se)$Sample_ID[type == "Sample"]
+check("within_batch_dist_r is 1 for unchanged data", eval_within_batch_dist_preservation(se, ref) == 1)
+
+# Shared PCA helper (log2 + per-feature scaling): rescaling a feature must
+# not change sample distances, and non-positive values must be floored, not fatal.
+m <- matrix(exp(rnorm(8 * 40, 10)), 8)
+s1 <- log2_pca_scores(m, 3); s2 <- log2_pca_scores(sweep(m, 2, 10^(1:40 %% 5), "*"), 3)
+check("log2 PCA: per-feature rescaling leaves distances unchanged",
+      isTRUE(all.equal(as.matrix(dist(s1)), as.matrix(dist(s2)))))
+m_neg <- m; m_neg[1, 1:3] <- c(0, -5, Inf)
+check("log2 PCA: non-positive values are floored, not fatal", !is.null(log2_pca_scores(m_neg, 3)))
+check("log2 PCA: NA input returns NULL", is.null(log2_pca_scores(replace(m, 1, NA), 3)))
+
+# ── Settings helpers ────────────────────────────────────────────────────────
+check("format_param_value: NULL/NA/list", identical(
+  c(format_param_value(NULL), format_param_value(NA_real_), format_param_value(c(NA, 10))),
+  c("(auto)", "(disabled)", "auto,10")))
+check("available_cores() >= 1", available_cores() >= 1)
+
+# ── MSDIAL conversion + cache key ───────────────────────────────────────────
+tmp <- tempfile(fileext = ".xlsx"); out_xlsx <- tempfile(fileext = ".xlsx")
+make_synthetic_msdial(tmp)
+res  <- suppressMessages(msdial_to_notame(tmp, out_xlsx))
+meta <- read.xlsx(out_xlsx, colNames = FALSE, rows = 1:6, skipEmptyCols = FALSE)
+labels <- meta[, NOTAME_N_FEAT]
+row_of <- function(lbl) unlist(meta[labels == lbl, -(1:NOTAME_N_FEAT)])
+orig  <- row_of("Original_name"); bat <- row_of("Batch"); ord <- as.integer(row_of("Injection_order"))
+check("MSDIAL: metadata rows read back", length(orig) == 90 && length(bat) == 90)
+check("MSDIAL: Original_name unique despite a re-injected sample", !anyDuplicated(orig))
+check("MSDIAL: batches B1 < B2 < B10 in global run order",
+      max(ord[bat == "B1"]) < min(ord[bat == "B2"]) && max(ord[bat == "B2"]) < min(ord[bat == "B10"]))
+
+key1 <- conversion_cache_key("msdial", tmp, "RP", "POS", NULL)
+tmp2 <- tempfile(fileext = ".xlsx"); make_synthetic_msdial(tmp2, seed = 2)
+check("cache key changes when the input file changes",
+      !identical(key1, conversion_cache_key("msdial", tmp2, "RP", "POS", NULL)))
+check("cache key stable for the same input",
+      identical(key1, conversion_cache_key("msdial", tmp, "RP", "POS", NULL)))
+
+# ── XCMS gap-fill mask ──────────────────────────────────────────────────────
+# Fill table columns in a different order than the feature table, and a sample
+# excluded from the sheet: the mask must still line up by name.
+labs  <- c("P1-QC01", "P1-S01", "P1-S02", "P1-S03")
+sheet <- data.frame(batch_plate = "P1", column = "RP", polarity = "NEG", sample_label = labs,
+                    sample_type = c("QC", "Sample", "Sample", "Sample"), injection_order = 1:4,
+                    filename = paste0(labs, ".mzML"), include = c(TRUE, TRUE, TRUE, FALSE))
+ft <- data.frame(feature = c("FT1", "FT2"), mzmed = c(100, 200), rtmed = c(60, 120), check.names = FALSE)
+ft[labs] <- 1000
+fill <- data.frame(feature = c("FT2", "FT1"), "P1-S02" = c(TRUE, FALSE), "P1-QC01" = c(FALSE, FALSE),
+                   "P1-S01" = c(FALSE, TRUE), "P1-S03" = TRUE, check.names = FALSE)
+f_ft <- tempfile(fileext = ".csv"); f_sh <- tempfile(fileext = ".xlsx"); f_fl <- tempfile(fileext = ".csv")
+write.csv(ft, f_ft, row.names = FALSE); write.xlsx(sheet, f_sh); write.csv(fill, f_fl, row.names = FALSE)
+xr <- suppressMessages(xcms_to_notame(f_ft, f_sh, tempfile(fileext = ".xlsx"), "RP", "NEG", fill_table_csv = f_fl))
+se_x <- make_se(matrix(1000, 2, 3), c("QC", "Sample", "Sample"), rep("P1", 3))
+dimnames(se_x) <- dimnames(xr$filled)
+check("XCMS gap-fill mask lines up by feature and sample name, and filled values count as not detected",
+      identical(unname(detected_matrix(se_x[2:1, 3:1], xr$filled)),
+                rbind(c(FALSE, TRUE, TRUE), c(TRUE, FALSE, TRUE))))
+
+cat(if (n_fail == 0) "\nAll tests passed\n" else sprintf("\n%d test(s) FAILED\n", n_fail))
+quit(status = if (n_fail == 0) 0 else 1)

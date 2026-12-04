@@ -163,12 +163,24 @@ safe_perplexity <- function(n, max_perplexity = 30) max(2, min(max_perplexity, f
 # sees. Computed with na.rm = TRUE on the pre-imputation matrix, so a
 # missing feature contributes nothing rather than an invented placeholder
 # value inflating the sum.
-report_sample_detection <- function(se, file = NULL) {
+# TRUE where a value counts as detected: present and, when a gap-fill mask is
+# given (XCMS input with IN_FILL_TABLE), not gap-filled. Used by every
+# detection-based filter and report. `filled` is a Feature_ID x Sample_ID
+# logical matrix; rows/columns are looked up by name, so it stays aligned
+# however `se` has been subset.
+detected_matrix <- function(se, filled = NULL) {
+  det <- !is.na(assay(se, 1))
+  if (!is.null(filled)) det <- det & !filled[rownames(se), colnames(se), drop = FALSE]
+  det
+}
+
+report_sample_detection <- function(se, file = NULL, detected = NULL) {
   mat <- assay(se, 1)
   cd  <- as.data.frame(colData(se))
   n_feat <- nrow(mat)
 
-  detected <- colSums(!is.na(mat) & mat > 0)
+  if (is.null(detected)) detected <- !is.na(mat)
+  detected <- colSums(detected & !is.na(mat) & mat > 0)
   tic      <- colSums(mat, na.rm = TRUE)
 
   out <- data.frame(
@@ -188,6 +200,31 @@ report_sample_detection <- function(se, file = NULL) {
   invisible(out)
 }
 
+# QC_RSD_FILTER (pre-correction): per feature, robust QC RSD (MAD/median) is
+# computed in each batch with >= 2 QC and >= 2 observed QC values for that
+# feature ("evaluable"). A feature is removed if its RSD exceeds `threshold`
+# in >= 50% of its evaluable batches; a feature with no evaluable batch is
+# kept (nothing to judge it on). Returns a logical keep-vector.
+qc_rsd_filter_keep <- function(se, threshold) {
+  cd      <- as.data.frame(colData(se))
+  mat     <- assay(se, 1)
+  batches <- unique(as.character(cd$Batch))
+  rsd_mat <- matrix(NA_real_, nrow(mat), length(batches))
+  for (j in seq_along(batches)) {
+    idx <- which(cd$QC == "QC" & as.character(cd$Batch) == batches[j])
+    if (length(idx) < 2) next
+    rsd_mat[, j] <- apply(mat[, idx, drop = FALSE], 1, function(x) {
+      x <- x[!is.na(x)]
+      if (length(x) < 2) return(NA_real_)
+      med <- median(x)
+      if (med <= 0) NA_real_ else mad(x) / med
+    })
+  }
+  n_eval <- rowSums(!is.na(rsd_mat))
+  n_fail <- rowSums(rsd_mat > threshold, na.rm = TRUE)
+  n_eval == 0 | n_fail / pmax(n_eval, 1) < 0.5
+}
+
 # Reports per-batch missingness and a single quality score for a quick
 # at-a-glance overview. Printed to the console and saved as a CSV.
 #
@@ -195,9 +232,11 @@ report_sample_detection <- function(se, file = NULL) {
 # >= 2 finite QC observations in the batch. Lower = more reproducible QC signal.
 # NA when a batch has fewer than 2 QC samples.
 #
-# Missingness: fraction of NA values in biological (Sample) cells for that batch.
-report_batch_summary <- function(se, file = NULL) {
+# Missingness: fraction of biological (Sample) cells in that batch that are
+# not detected (NA, or gap-filled when `detected` comes from detected_matrix()).
+report_batch_summary <- function(se, file = NULL, detected = NULL) {
   mat     <- assay(se, 1)
+  if (is.null(detected)) detected <- !is.na(mat)
   cd      <- as.data.frame(colData(se))
   batches <- unique(as.character(cd$Batch))
 
@@ -212,7 +251,7 @@ report_batch_summary <- function(se, file = NULL) {
 
     samp_cols <- which(b_cd$QC == "Sample")
     miss_pct  <- if (length(samp_cols) > 0)
-      round(mean(is.na(b_mat[, samp_cols, drop = FALSE])) * 100, 1)
+      round(mean(!detected[, b_idx, drop = FALSE][, samp_cols, drop = FALSE]) * 100, 1)
     else NA_real_
 
     qc_cols  <- which(b_cd$QC == "QC")
@@ -312,8 +351,38 @@ eval_ltqc_dratio <- function(se, min_det_frac = 0.5, mask = NULL, reference_grou
   median(dratio_per_feature, na.rm = TRUE)
 }
 
+# PCA scores used by every PCA-based check here (eval_dist_ratio(),
+# detect_qc_outliers()): log2 intensities, zero-variance features dropped,
+# each feature centred and scaled to unit variance, top n_pcs components.
+# log2 matches the rest of the pipeline (drift fits, ComBat, PERMANOVA,
+# within_batch_dist_r) and stops a few extreme raw values driving the PCs;
+# the scaling stops high-variance features dominating. `mat` is samples x
+# features and must have no NA (impute first); returns NULL if it does or if
+# the PCA can't be computed. Non-positive/infinite values (e.g. WaveICA
+# overshoot, before the pipeline's own floor) are floored to half the
+# feature's smallest positive value, the same rule as clamp_nonpositive();
+# features with no positive value are dropped.
+log2_pca_scores <- function(mat, n_pcs) {
+  if (anyNA(mat)) return(NULL)
+  dims <- dim(mat)
+  mat <- apply(mat, 2, function(x) {
+    pos <- x[is.finite(x) & x > 0]
+    if (length(pos) == 0) return(rep(NA_real_, length(x)))
+    x[!is.finite(x) | x <= 0] <- min(pos) / 2
+    log2(x)
+  })
+  mat      <- matrix(mat, nrow = dims[1], ncol = dims[2])  # apply() drops dims for 1 row
+  feat_var <- apply(mat, 2, var)
+  mat      <- mat[, !is.na(feat_var) & feat_var > 0, drop = FALSE]
+  if (ncol(mat) < 2 || nrow(mat) < 2) return(NULL)
+  n_pcs_use <- min(n_pcs, nrow(mat) - 1, ncol(mat))
+  pca <- tryCatch(prcomp(mat, center = TRUE, scale. = TRUE, rank. = n_pcs_use),
+                  error = function(e) NULL)
+  if (is.null(pca)) NULL else pca$x
+}
+
 # Compute median pairwise euclidean distance ratio between two sample groups
-# in PCA space (top n_pcs components, unit-variance scaled).
+# in PCA space (see log2_pca_scores()).
 # Returns median(dist_group1) / median(dist_group2).
 # Lower = group1 is tighter relative to group2.
 # Use group1="QC"   for the biased (fitted) version of multivariate D_ratio.
@@ -323,21 +392,9 @@ eval_dist_ratio <- function(se, group1 = "ltQC", group2 = "Sample", n_pcs = 20) 
   idx2 <- which(colData(se)$QC == group2)
   if (length(idx1) < 2 || length(idx2) < 2) return(NA_real_)
 
-  mat <- t(assay(se, 1))  # samples x features
+  scores <- log2_pca_scores(t(assay(se, 1)), n_pcs)
+  if (is.null(scores)) return(NA_real_)
 
-  # Drop zero-variance features (would cause scale. = TRUE to fail)
-  feat_var <- apply(mat, 2, var, na.rm = TRUE)
-  mat <- mat[, !is.na(feat_var) & feat_var > 0, drop = FALSE]
-  if (ncol(mat) < 2) return(NA_real_)
-
-  n_pcs_use <- min(n_pcs, nrow(mat) - 1, ncol(mat))
-  pca <- tryCatch(
-    prcomp(mat, center = TRUE, scale. = TRUE, rank. = n_pcs_use),
-    error = function(e) NULL
-  )
-  if (is.null(pca)) return(NA_real_)
-
-  scores <- pca$x
   d1 <- as.vector(dist(scores[idx1, , drop = FALSE]))
   d2 <- as.vector(dist(scores[idx2, , drop = FALSE]))
   if (length(d1) == 0 || length(d2) == 0 || median(d2) == 0) return(NA_real_)
@@ -363,8 +420,8 @@ eval_dist_ratio <- function(se, group1 = "ltQC", group2 = "Sample", n_pcs = 20) 
 # removed before this runs -- including them here would distort the very
 # centroid this check compares everyone else against.
 #
-# Distance is Euclidean, in PCA score space (top n_pcs, unit-variance
-# scaled, same convention as eval_dist_ratio()), from each sample to the
+# Distance is Euclidean, in PCA score space (log2, unit-variance scaled,
+# top n_pcs -- see log2_pca_scores()), from each sample to the
 # per-batch group's median score (robust centroid). A sample is flagged if
 # its distance exceeds median(distances) + mad_k * mad(distances) -- a
 # robust (MAD-based, not SD-based) outlier rule, consistent with this
@@ -396,17 +453,9 @@ detect_qc_outliers <- function(data, group, min_n = 3, mad_k = 5, n_pcs = 5) {
       next
     }
 
-    sub      <- t(mat_imp[, idx, drop = FALSE])  # samples x features
-    feat_var <- apply(sub, 2, var)
-    sub      <- sub[, !is.na(feat_var) & feat_var > 0, drop = FALSE]
-    if (ncol(sub) < 2) { skipped <- c(skipped, paste0(b, " (no variable features)")); next }
+    scores <- log2_pca_scores(t(mat_imp[, idx, drop = FALSE]), n_pcs)
+    if (is.null(scores)) { skipped <- c(skipped, paste0(b, " (PCA not possible)")); next }
 
-    n_pcs_use <- min(n_pcs, nrow(sub) - 1, ncol(sub))
-    pca <- tryCatch(prcomp(sub, center = TRUE, scale. = TRUE, rank. = n_pcs_use),
-                     error = function(e) NULL)
-    if (is.null(pca)) { skipped <- c(skipped, paste0(b, " (PCA failed)")); next }
-
-    scores   <- pca$x
     centroid <- apply(scores, 2, median)
     dists    <- sqrt(rowSums(sweep(scores, 2, centroid)^2))
 
@@ -444,6 +493,12 @@ detect_qc_outliers <- function(data, group, min_n = 3, mad_k = 5, n_pcs = 5) {
 # This avoids the cross-batch confound a feature-wise correlation would have:
 # within a batch the batch offset is constant and does not inflate pairwise
 # distances, so raw within-batch distances already reflect biology.
+#
+# Distances are on log2 values, so every feature contributes on a comparable
+# scale (on raw intensities a handful of the most abundant features would
+# dominate). Only cells observed in the raw data are used, in both matrices,
+# so imputed values in the corrected data don't enter the comparison (dist()
+# skips missing coordinates and rescales).
 eval_within_batch_dist_preservation <- function(se, ref_mat) {
   if (is.null(ref_mat)) return(NA_real_)
 
@@ -469,6 +524,11 @@ eval_within_batch_dist_preservation <- function(se, ref_mat) {
 
     mat_cur <- assay(se, 1)[shared_feat, cur_cols, drop = FALSE]
     mat_ref <- ref_mat[shared_feat, ref_cols, drop = FALSE]
+
+    to_log2 <- function(m) { m[!is.finite(m) | m <= 0] <- NA; log2(m) }
+    mat_ref <- to_log2(mat_ref)
+    mat_cur <- to_log2(mat_cur)
+    mat_cur[is.na(mat_ref)] <- NA
 
     d_cur <- as.vector(dist(t(mat_cur)))
     d_ref <- as.vector(dist(t(mat_ref)))
@@ -590,9 +650,13 @@ eval_qc_homogeneity <- function(se, group = "QC") {
                  permdisp_p   = NA_real_)
 
   qc_idx   <- which(colData(se)$QC == group)
+  # Batches with a single sample of this group can't contribute within-batch
+  # spread; leave them out rather than making the whole test NA.
+  batch_all <- as.character(colData(se)$Batch[qc_idx])
+  qc_idx    <- qc_idx[batch_all %in% names(which(table(batch_all) >= 2))]
   if (length(qc_idx) < 4) return(na_out)
   batch_qc <- as.character(colData(se)$Batch[qc_idx])
-  if (length(unique(batch_qc)) < 2 || any(table(batch_qc) < 2)) return(na_out)
+  if (length(unique(batch_qc)) < 2) return(na_out)
   if (!requireNamespace("vegan", quietly = TRUE)) return(na_out)
 
   mat     <- assay(se, 1)[, qc_idx, drop = FALSE]
@@ -667,12 +731,19 @@ eval_qc_correlation <- function(se, group = "QC") {
 # Key metrics:
 #   ltqc_median_RSD_r      — median robust RSD of held-out ltQC samples (unbiased)
 #   ltqc_median_D_ratio    — MAD(ltQC) / MAD(Sample); per-feature, unbiased
-#   ltqc_dist_ratio        — median pairwise dist(ltQC) / dist(Sample) in PCA space (unbiased)
+#   ltqc_dist_ratio        — median pairwise dist(ltQC) / dist(Sample) in PCA space
+#                            (log2, unit-variance scaled; see log2_pca_scores())
 #   RSD_r                  — robust RSD of pooled QC samples
 #   D_ratio_r              — MAD(QC) / MAD(Sample); lower = better separation
 #   median_sample_MAD      — median of per-feature MAD across biological samples
 #   within_batch_dist_r    — median Spearman cor of within-batch pairwise distances
-#                            (corrected vs raw); unaffected by between-batch structure
+#                            (corrected vs raw, log2, raw-observed cells only);
+#                            unaffected by between-batch structure
+#   ltqc_used_in_selection — TRUE if this recipe used ltQC to choose a parameter or
+#                            to keep/discard a correction (ComBat auto, hybrid
+#                            validation, drift=auto's samples tier, a WaveICA search
+#                            on ltQC). Its ltqc_* metrics and composite_score are
+#                            then optimistic relative to recipes that never saw ltQC.
 #   remaining_batch_r2     — median R² of batch as factor on biological samples;
 #                            lower = less remaining batch effect
 #   remaining_drift_r      — median absolute Spearman cor of QC abundance with
@@ -746,7 +817,8 @@ composite_correction_score <- function(ltqc_permanova_r2, sample_remaining_drift
 }
 
 save_correction_summary <- function(se, method, interdir, obs_mask = NULL, raw_ref = NULL,
-                                     n_floored = NA_integer_, n_reverted = 0L) {
+                                     n_floored = NA_integer_, n_reverted = 0L,
+                                     ltqc_used_in_selection = FALSE) {
   rd <- as.data.frame(rowData(se))
 
   # method may contain colons (a "drift:basis:batch" spec) -- fine as a data
@@ -782,6 +854,7 @@ save_correction_summary <- function(se, method, interdir, obs_mask = NULL, raw_r
     # applied at all, not a floored-but-still-corrected value. Always 0 for
     # every batch_method other than combat.
     n_values_reverted     = n_reverted,
+    ltqc_used_in_selection = ltqc_used_in_selection,
     ltqc_median_RSD_r     = round(eval_ltqc(se,             mask = obs_mask), 4),
     ltqc_median_D_ratio   = round(eval_ltqc_dratio(se,      mask = obs_mask), 3),
     ltqc_dist_ratio       = round(eval_dist_ratio(se,        group1 = "ltQC"), 3),
@@ -882,6 +955,12 @@ compare_corrections <- function(interdir, output_dir) {
   }
   tbl <- rbind(uncorr, rest)
   print(tbl, row.names = FALSE)
+  if ("ltqc_used_in_selection" %in% colnames(tbl) && any(tbl$ltqc_used_in_selection %in% TRUE))
+    cat("\nNOTE: these recipes used ltQC to choose parameters or to keep/discard a correction, so",
+        "their ltQC-based metrics (incl. composite_score) are optimistic relative to the others:\n  ",
+        paste(tbl$method[tbl$ltqc_used_in_selection %in% TRUE], collapse = ", "), "\n")
+  cat("NOTE: the 'uncorrected' row is not RF-imputed; for a like-for-like baseline compare",
+      "against a none:none:none recipe.\n")
   write.csv(tbl, file.path(output_dir, "method_comparison.csv"), row.names = FALSE)
   invisible(tbl)
 }

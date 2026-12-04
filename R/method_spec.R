@@ -87,3 +87,42 @@ check_method_spec_legality <- function(parsed, spec_label = NULL) {
 # stays the canonical identifier everywhere else (log messages, the `method`
 # column value inside CSVs, compare_corrections()'s printed table).
 sanitize_method_id <- function(method) gsub(":", "-", method, fixed = TRUE)
+
+# Whether a recipe used ltQC to make a choice (pick a parameter, or keep vs.
+# discard a correction) on this dataset. ltQC is never used to FIT a
+# correction, but when it's used to SELECT one, that recipe's ltQC metrics are
+# optimistically biased relative to recipes that never looked at ltQC --
+# reported as ltqc_used_in_selection in method_comparison.csv.
+#   spec   -- parsed list(drift=, basis=, batch=)
+#   params -- the shared params list built in notame-workflow.r
+#   cd     -- colData (as data.frame) of the data being corrected
+ltqc_used_in_selection <- function(spec, params, cd) {
+  per_batch <- function(type) tapply(cd$QC == type, as.character(cd$Batch), sum)
+  n_qc   <- per_batch("QC")
+  n_ltqc <- per_batch("ltQC")
+  # Same rule as qc_supports_batch() (R/drift_correction.R): enough QC and coverage.
+  cov    <- vapply(split(seq_len(nrow(cd)), as.character(cd$Batch)), function(i)
+              qc_coverage(cd$QC[i], as.numeric(cd$Injection_order[i])), numeric(1))[names(n_qc)]
+  min_cov <- if (is.null(params$min_qc_coverage)) 0 else params$min_qc_coverage
+  no_qc_support <- function(min_qc) n_qc < min_qc | cov < min_cov
+
+  drift_uses <- if (spec$drift %in% c("loess", "huber", "spline") && spec$basis == "hybrid") {
+    isTRUE(params$drift_hybrid_validate) &&
+      any(no_qc_support(params$min_qc_per_batch) & n_ltqc >= params$min_ltqc_validate)
+  } else if (spec$drift == "auto" && spec$basis == "hybrid") {
+    any(no_qc_support(params$auto_min_qc_per_batch) & n_ltqc >= params$auto_min_ltqc_validate)
+  } else if (spec$drift == "auto" && spec$basis == "samples") {
+    any(n_ltqc >= params$auto_min_ltqc_validate)
+  } else FALSE
+
+  grid_size <- function(...) prod(vapply(list(...), length, integer(1)))
+  batch_uses <- switch(spec$batch,
+    combat     = identical(params$combat_mean_only, "auto") || identical(params$combat_par_prior, "auto"),
+    waveica    = tolower(params$waveica_eval_group) == "ltqc" &&
+                   grid_size(params$waveica_alpha, params$waveica_cutoff, params$waveica_k) > 1,
+    waveica_v1 = tolower(params$waveica_v1_eval_group) == "ltqc" &&
+                   grid_size(params$waveica_v1_alpha, params$waveica_v1_t, params$waveica_v1_k) > 1,
+    FALSE)
+
+  (drift_uses || batch_uses) && sum(n_ltqc) >= 2
+}
