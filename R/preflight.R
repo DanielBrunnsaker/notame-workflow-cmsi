@@ -87,7 +87,7 @@ check_waveica_k_list <- function(problems, name, values, min = NULL) {
   problems
 }
 
-run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sample_sheet, in_fill_table = "",
+run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sample_sheet, in_detected_table = "",
                                   in_sample_qc = "", qc_min_injection_ratio = 0.35,
                                   sample_min_injection_ratio = 0.2, sample_weak_injection_ratio = 0.5,
                                   project_folder, column, polarity,
@@ -159,11 +159,11 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
     } else if (!grepl("\\.xlsx$", in_sample_sheet, ignore.case = TRUE)) {
       problems <- c(problems, paste0("IN_SAMPLE_SHEET must be an .xlsx file: ", in_sample_sheet))
     }
-    if (in_fill_table != "") {
-      if (!file.exists(in_fill_table)) {
-        problems <- c(problems, paste0("IN_FILL_TABLE does not exist: ", in_fill_table))
-      } else if (!grepl("\\.csv$", in_fill_table, ignore.case = TRUE)) {
-        problems <- c(problems, paste0("IN_FILL_TABLE must be a .csv file: ", in_fill_table))
+    if (in_detected_table != "") {
+      if (!file.exists(in_detected_table)) {
+        problems <- c(problems, paste0("IN_DETECTED_TABLE does not exist: ", in_detected_table))
+      } else if (!grepl("\\.csv$", in_detected_table, ignore.case = TRUE)) {
+        problems <- c(problems, paste0("IN_DETECTED_TABLE must be a .csv file: ", in_detected_table))
       }
     }
     if (in_sample_qc != "") {

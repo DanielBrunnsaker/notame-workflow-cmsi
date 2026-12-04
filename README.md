@@ -151,7 +151,7 @@ docker run --rm \
   -v /path/to/output:/processed \
   -e IN_FEATURE_TABLE=/data/feature_table.csv \
   -e IN_SAMPLE_SHEET=/data/sample_sheet.xlsx \
-  -e IN_FILL_TABLE=/data/gapfilled.csv \
+  -e IN_DETECTED_TABLE=/data/feature_table_detected.csv \
   -e PROJECT_FOLDER=/processed \
   -e COLUMN=RP \
   -e POLARITY=NEG \
@@ -211,20 +211,21 @@ authoritative typed value rather than a filename guess):
 | `SST` | → | `SST` |
 | anything else | → | `Sample` |
 
-**`IN_FILL_TABLE`** (csv, optional) says which values XCMS gap-filled: a
-`feature` column plus one `TRUE`/`FALSE` column per sample, headed by
+**`IN_DETECTED_TABLE`** (csv, optional) says which values were detected as
+peaks: a `feature` column plus one `TRUE`/`FALSE` column per sample, headed by
 `sample_label` (the same layout as the abundance part of the feature table;
-`TRUE` = gap-filled). It must cover every feature and sample being processed;
-empty cells count as not gap-filled. Rule: **gap-filled values are kept as
-measured values, but do not count as detections.** So they are used in the
-blank, low-intensity, zero-variance and QC-RSD filters, the correction and
-the imputation (they are never re-imputed), but every detection-based step
-treats them as missing: `MIN_QC_SAMPLE_DETECTION`, `MIN_SAMPLE_DETECTION`,
-`QC_DETECTION_LIMIT`, `SAMPLE_DETECTION_LIMIT`, `MIN_BATCH_DETECTION`,
-`MIN_BATCH_DETECTION_FRAC`, `MAX_BATCH_MISSINGNESS`, and the detection and
-missingness columns of `sample_detection_rate.csv` and `batch_summary.csv`.
-Without a fill table every non-missing value counts as detected. The log
-reports the share of values that were gap-filled.
+`TRUE` = detected, `FALSE` = gap-filled or missing; empty cells count as not
+detected). It must cover every feature and sample being processed. Rule:
+**gap-filled values are kept as measured values, but do not count as
+detections.** So they are used in the blank, low-intensity, zero-variance and
+QC-RSD filters, the correction and the imputation (they are never
+re-imputed), but every detection-based step treats them as missing:
+`MIN_QC_SAMPLE_DETECTION`, `MIN_SAMPLE_DETECTION`, `QC_DETECTION_LIMIT`,
+`SAMPLE_DETECTION_LIMIT`, `MIN_BATCH_DETECTION`, `MIN_BATCH_DETECTION_FRAC`,
+`MAX_BATCH_MISSINGNESS`, and the detection and missingness columns of
+`sample_detection_rate.csv` and `batch_summary.csv`. Without this table every
+non-missing value counts as detected. The log reports the share of present
+values that were gap-filled.
 
 **`IN_SAMPLE_QC`** (csv, optional) is the peak-picking QC report, one row per
 injection. Setting it turns on a rule that excludes unreliable injections
@@ -265,7 +266,7 @@ directly analogous substitute.
 | `IN_FEATURE_TABLE` | Yes\* | — | Path to an XCMS-based feature table (.csv) — alternative to `IN_XLSX`, see [XCMS input](#xcms-input) |
 | `IN_SAMPLE_SHEET` | Yes\* | — | Path to the XCMS pipeline's sample sheet (.xlsx) — required together with `IN_FEATURE_TABLE` |
 | `IN_SAMPLE_QC` | No | — | XCMS input only: peak-picking QC report (.csv). If set, unreliable injections are excluded by rule — see [XCMS input](#xcms-input) |
-| `IN_FILL_TABLE` | No | — | XCMS input only: gap-fill table (.csv, `TRUE` = gap-filled). Gap-filled values are kept as values but don't count as detected in any detection filter — see [XCMS input](#xcms-input) |
+| `IN_DETECTED_TABLE` | No | — | XCMS input only: detection table (.csv, `TRUE` = detected peak, `FALSE` = gap-filled or missing). Gap-filled values are kept as values but don't count as detected in any detection filter — see [XCMS input](#xcms-input) |
 | `PROJECT_FOLDER` | Yes | — | Root output directory |
 | `FORCE_RECONVERT` | No | `FALSE` | Force re-running the conversion step even if a cached result from a previous run is found |
 | `COLUMN` | Yes | — | Chromatographic column type (e.g. `RP`, `HILIC`) |

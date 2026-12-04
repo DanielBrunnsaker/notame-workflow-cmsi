@@ -158,8 +158,8 @@ check("cache key changes when the input file changes",
 check("cache key stable for the same input",
       identical(key1, conversion_cache_key("msdial", tmp, "RP", "POS", NULL)))
 
-# ── XCMS gap-fill mask ──────────────────────────────────────────────────────
-# Fill table columns in a different order than the feature table, and a sample
+# ── XCMS detection mask ─────────────────────────────────────────────────────
+# Detection table columns in a different order than the feature table, and a sample
 # excluded from the sheet: the mask must still line up by name.
 labs  <- c("P1-QC01", "P1-S01", "P1-S02", "P1-S03")
 sheet <- data.frame(batch_plate = "P1", column = "RP", polarity = "NEG", sample_label = labs,
@@ -167,15 +167,15 @@ sheet <- data.frame(batch_plate = "P1", column = "RP", polarity = "NEG", sample_
                     filename = paste0(labs, ".mzML"), include = c(TRUE, TRUE, TRUE, FALSE))
 ft <- data.frame(feature = c("FT1", "FT2"), mzmed = c(100, 200), rtmed = c(60, 120), check.names = FALSE)
 ft[labs] <- 1000
-fill <- data.frame(feature = c("FT2", "FT1"), "P1-S02" = c(TRUE, FALSE), "P1-QC01" = c(FALSE, FALSE),
-                   "P1-S01" = c(FALSE, TRUE), "P1-S03" = TRUE, check.names = FALSE)
+fill <- data.frame(feature = c("FT2", "FT1"), "P1-S02" = c(FALSE, TRUE), "P1-QC01" = c(TRUE, TRUE),
+                   "P1-S01" = c(TRUE, FALSE), "P1-S03" = FALSE, check.names = FALSE)
 f_ft <- tempfile(fileext = ".csv"); f_sh <- tempfile(fileext = ".xlsx"); f_fl <- tempfile(fileext = ".csv")
 write.csv(ft, f_ft, row.names = FALSE); write.xlsx(sheet, f_sh); write.csv(fill, f_fl, row.names = FALSE)
-xr <- suppressMessages(xcms_to_notame(f_ft, f_sh, tempfile(fileext = ".xlsx"), "RP", "NEG", fill_table_csv = f_fl))
+xr <- suppressMessages(xcms_to_notame(f_ft, f_sh, tempfile(fileext = ".xlsx"), "RP", "NEG", detected_table_csv = f_fl))
 se_x <- make_se(matrix(1000, 2, 3), c("QC", "Sample", "Sample"), rep("P1", 3))
-dimnames(se_x) <- dimnames(xr$filled)
-check("XCMS gap-fill mask lines up by feature and sample name, and filled values count as not detected",
-      identical(unname(detected_matrix(se_x[2:1, 3:1], xr$filled)),
+dimnames(se_x) <- dimnames(xr$detected)
+check("XCMS detection mask lines up by feature and sample name; gap-filled values count as not detected",
+      identical(unname(detected_matrix(se_x[2:1, 3:1], xr$detected)),
                 rbind(c(FALSE, TRUE, TRUE), c(TRUE, FALSE, TRUE))))
 
 # ── IN_SAMPLE_QC rule ───────────────────────────────────────────────────────

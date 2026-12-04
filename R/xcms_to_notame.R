@@ -35,9 +35,10 @@
 #   Original_name   <- sample sheet's `sample_label` column, used as-is
 #   <mode>_Datafile <- sample sheet's `filename` column
 #
-# Optional fill_table_csv (IN_FILL_TABLE): which values XCMS gap-filled; see
-# read_fill_table() below. Optional sample_qc_csv (IN_SAMPLE_QC): excludes
-# unreliable injections by rule; see sample_qc_rule() below.
+# Optional detected_table_csv (IN_DETECTED_TABLE): which values were detected
+# as peaks (the rest are gap-filled or missing); see read_detected_table().
+# Optional sample_qc_csv (IN_SAMPLE_QC): excludes unreliable injections by
+# rule; see sample_qc_rule() below.
 # ─────────────────────────────────────────────────────────────────────────────
 
 DEFAULT_XCMS_SAMPLE_TYPE_MAP <- c(
@@ -53,7 +54,7 @@ DEFAULT_XCMS_SAMPLE_TYPE_MAP <- c(
 )
 
 xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
-                            column, polarity, sample_type_map = NULL, fill_table_csv = NULL,
+                            column, polarity, sample_type_map = NULL, detected_table_csv = NULL,
                             sample_qc_csv = NULL, sample_qc_thresholds = NULL) {
   type_map <- if (is.null(sample_type_map)) DEFAULT_XCMS_SAMPLE_TYPE_MAP else sample_type_map
 
@@ -232,10 +233,10 @@ xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
   )
   annot_df <- cbind(Feature_ID = feature_ids, ft[, annot_cols, drop = FALSE])
 
-  filled <- if (is.null(fill_table_csv)) NULL else
-    read_fill_table(fill_table_csv, ft$feature, sample_cols, feature_ids, col_ids)
+  detected <- if (is.null(detected_table_csv)) NULL else
+    read_detected_table(detected_table_csv, ft$feature, sample_cols, feature_ids, col_ids)
 
-  invisible(list(mode = mode_name, annotations = annot_df, filled = filled, excluded = excluded))
+  invisible(list(mode = mode_name, annotations = annot_df, detected = detected, excluded = excluded))
 }
 
 # IN_SAMPLE_QC rule: excludes injections the peak-picking QC report shows to
@@ -279,24 +280,24 @@ sample_qc_rule <- function(path, labels, type, th) {
   r
 }
 
-# Optional gap-fill table (IN_FILL_TABLE): a `feature` column plus one
+# Optional detection table (IN_DETECTED_TABLE): a `feature` column plus one
 # TRUE/FALSE column per sample, headed by sample_label (same layout as the
-# abundance part of the feature table). TRUE = the value was gap-filled
-# (integrated afterwards), not detected as a peak. Returned as a logical
-# Feature_ID x Sample_ID matrix. Gap-filled values are kept as measured
-# values; the mask only decides what counts as "detected" in the detection
-# filters (see detected_matrix() in R/qc_metrics.R). Empty or NA cells count
-# as not gap-filled.
-read_fill_table <- function(path, features, sample_labels, feature_ids, sample_ids) {
+# abundance part of the feature table). TRUE = detected as a peak; FALSE =
+# gap-filled (integrated afterwards) or missing. Empty/NA cells count as not
+# detected. Returned as a logical Feature_ID x Sample_ID matrix. Gap-filled
+# values are kept as measured values; the mask only decides what counts as
+# "detected" in the detection filters (see detected_matrix() in
+# R/qc_metrics.R).
+read_detected_table <- function(path, features, sample_labels, feature_ids, sample_ids) {
   fl <- read.csv(path, check.names = FALSE, stringsAsFactors = FALSE)
-  if (!"feature" %in% colnames(fl)) stop("IN_FILL_TABLE needs a `feature` column: ", path)
+  if (!"feature" %in% colnames(fl)) stop("IN_DETECTED_TABLE needs a `feature` column: ", path)
   fl_feat <- as.character(fl$feature)
   if (anyDuplicated(fl_feat))
-    stop("IN_FILL_TABLE has duplicate feature(s), e.g. ", fl_feat[anyDuplicated(fl_feat)])
+    stop("IN_DETECTED_TABLE has duplicate feature(s), e.g. ", fl_feat[anyDuplicated(fl_feat)])
   miss_f <- setdiff(as.character(features), fl_feat)
   miss_s <- setdiff(sample_labels, colnames(fl))
   if (length(miss_f) > 0 || length(miss_s) > 0)
-    stop("IN_FILL_TABLE does not match the feature table: ", length(miss_f), " feature(s) and ",
+    stop("IN_DETECTED_TABLE does not match the feature table: ", length(miss_f), " feature(s) and ",
          length(miss_s), " sample column(s) missing, e.g. ",
          paste(head(c(miss_f, miss_s), 3), collapse = ", "))
 
@@ -304,7 +305,7 @@ read_fill_table <- function(path, features, sample_labels, feature_ids, sample_i
   v <- as.logical(trimws(m))
   bad <- is.na(v) & !is.na(m) & trimws(m) != ""
   if (any(bad))
-    stop("IN_FILL_TABLE has values that are not TRUE/FALSE, e.g. ",
+    stop("IN_DETECTED_TABLE has values that are not TRUE/FALSE, e.g. ",
          paste(head(unique(m[bad]), 3), collapse = ", "))
   v[is.na(v)] <- FALSE
   matrix(v, nrow = nrow(m), dimnames = list(feature_ids, sample_ids))

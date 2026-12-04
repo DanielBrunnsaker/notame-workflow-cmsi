@@ -163,14 +163,15 @@ safe_perplexity <- function(n, max_perplexity = 30) max(2, min(max_perplexity, f
 # sees. Computed with na.rm = TRUE on the pre-imputation matrix, so a
 # missing feature contributes nothing rather than an invented placeholder
 # value inflating the sum.
-# TRUE where a value counts as detected: present and, when a gap-fill mask is
-# given (XCMS input with IN_FILL_TABLE), not gap-filled. Used by every
-# detection-based filter and report. `filled` is a Feature_ID x Sample_ID
+# TRUE where a value counts as detected: present and, when a detection mask
+# is given (XCMS input with IN_DETECTED_TABLE), detected as a peak rather
+# than gap-filled. Used by every detection-based filter and report.
+# `detected_mask` is a Feature_ID x Sample_ID
 # logical matrix; rows/columns are looked up by name, so it stays aligned
 # however `se` has been subset.
-detected_matrix <- function(se, filled = NULL) {
+detected_matrix <- function(se, detected_mask = NULL) {
   det <- !is.na(assay(se, 1))
-  if (!is.null(filled)) det <- det & !filled[rownames(se), colnames(se), drop = FALSE]
+  if (!is.null(detected_mask)) det <- det & detected_mask[rownames(se), colnames(se), drop = FALSE]
   det
 }
 

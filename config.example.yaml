@@ -9,10 +9,11 @@
 
 # ── Required ──────────────────────────────────────────────────────────────
 IN_XLSX: /data/msdial_export.xlsx
-# XCMS input instead of IN_XLSX (IN_FILL_TABLE is optional):
+# XCMS input instead of IN_XLSX (IN_DETECTED_TABLE and IN_SAMPLE_QC are optional):
 # IN_FEATURE_TABLE: /data/features.csv
 # IN_SAMPLE_SHEET: /data/sample_sheet.xlsx
-# IN_FILL_TABLE: /data/gapfilled.csv
+# IN_DETECTED_TABLE: /data/feature_table_detected.csv
+# IN_SAMPLE_QC: /data/sample_qc.csv
 PROJECT_FOLDER: /processed
 COLUMN: RP
 POLARITY: POS

@@ -64,8 +64,9 @@ Input / output
   IN_FEATURE_TABLE        XCMS feature table (.csv)                        required*
   IN_SAMPLE_SHEET         XCMS sample sheet (.xlsx)                        required*
                           * either IN_XLSX, or IN_FEATURE_TABLE + IN_SAMPLE_SHEET
-  IN_FILL_TABLE           XCMS gap-fill table (.csv, TRUE = gap-filled);
-                          filled values are kept but don't count as detected [none]
+  IN_DETECTED_TABLE       XCMS detection table (.csv, TRUE = detected peak,
+                          FALSE = gap-filled/missing); gap-filled values are
+                          kept but don't count as detected                 [none]
   IN_SAMPLE_QC            XCMS peak-picking QC report (.csv); if set,
                           unreliable injections are excluded by rule        [none]
   PROJECT_FOLDER          Output root (intermediates/ and output/)        required
@@ -159,7 +160,7 @@ if (project_folder == "") stop("PROJECT_FOLDER is required. Set it via env var o
 in_xlsx          <- get_env("IN_XLSX", "")
 in_feature_table <- get_env("IN_FEATURE_TABLE", "")
 in_sample_sheet  <- get_env("IN_SAMPLE_SHEET", "")
-in_fill_table    <- get_env("IN_FILL_TABLE", "")
+in_detected_table <- get_env("IN_DETECTED_TABLE", "")
 in_sample_qc     <- get_env("IN_SAMPLE_QC", "")
 
 has_msdial <- in_xlsx != ""
@@ -173,8 +174,8 @@ if (has_msdial && has_xcms) {
   input_mode <- "xcms"
 } else if (has_msdial) {
   input_mode <- "msdial"
-  if (in_fill_table != "" || in_sample_qc != "")
-    stop("IN_FILL_TABLE and IN_SAMPLE_QC are only used with XCMS input (IN_FEATURE_TABLE + IN_SAMPLE_SHEET).")
+  if (in_detected_table != "" || in_sample_qc != "")
+    stop("IN_DETECTED_TABLE and IN_SAMPLE_QC are only used with XCMS input (IN_FEATURE_TABLE + IN_SAMPLE_SHEET).")
 } else {
   stop("An input is required: set IN_XLSX (MSDIAL) or IN_FEATURE_TABLE + IN_SAMPLE_SHEET (XCMS), via env var or CONFIG_FILE.")
 }
@@ -295,7 +296,7 @@ SEED                       <- suppressWarnings(as.integer(get_env("SEED", "42"))
 
 run_preflight_checks(
   input_mode = input_mode, in_xlsx = in_xlsx,
-  in_feature_table = in_feature_table, in_sample_sheet = in_sample_sheet, in_fill_table = in_fill_table,
+  in_feature_table = in_feature_table, in_sample_sheet = in_sample_sheet, in_detected_table = in_detected_table,
   in_sample_qc = in_sample_qc, qc_min_injection_ratio = QC_MIN_INJECTION_RATIO,
   sample_min_injection_ratio = SAMPLE_MIN_INJECTION_RATIO, sample_weak_injection_ratio = SAMPLE_WEAK_INJECTION_RATIO,
   project_folder = project_folder, column = column, polarity = polarity,
@@ -366,7 +367,7 @@ dir.create(interdir, showWarnings = FALSE, recursive = TRUE)
 # is keyed on the input files' contents (md5), the sample-type rules and the
 # converter code itself -- not on timestamps, which miss e.g. pointing
 # IN_XLSX at a different, older file.
-input_files     <- if (input_mode == "xcms") c(in_feature_table, in_sample_sheet, if (in_fill_table != "") in_fill_table,
+input_files     <- if (input_mode == "xcms") c(in_feature_table, in_sample_sheet, if (in_detected_table != "") in_detected_table,
                                                if (in_sample_qc != "") in_sample_qc) else in_xlsx
 sample_qc_thresholds <- if (in_sample_qc != "") list(qc_min = QC_MIN_INJECTION_RATIO,
                                                      sample_min = SAMPLE_MIN_INJECTION_RATIO,
@@ -384,7 +385,7 @@ if (!is.null(cached) && identical(cached$cache_key, cache_key)) {
 } else {
   convert_result <- if (input_mode == "xcms") {
     xcms_to_notame(in_feature_table, in_sample_sheet, out_xlsx, column, polarity,
-                   fill_table_csv = if (in_fill_table != "") in_fill_table,
+                   detected_table_csv = if (in_detected_table != "") in_detected_table,
                    sample_qc_csv = if (in_sample_qc != "") in_sample_qc,
                    sample_qc_thresholds = sample_qc_thresholds)
   } else {
@@ -418,16 +419,16 @@ message("==> Pre-correction feature filtering")
 data    <- mark_nas(data, value = 0)
 n_before <- nrow(data)
 
-# Gap-fill mask (XCMS input with IN_FILL_TABLE; NULL otherwise). Gap-filled
+# Detection mask (XCMS input with IN_DETECTED_TABLE; NULL otherwise). Gap-filled
 # values stay in the data as measured values, but every detection-based
 # filter and report below counts them as not detected (detected_matrix()).
-FILLED <- convert_result$filled
-if (!is.null(FILLED)) {
-  if (!all(rownames(data) %in% rownames(FILLED)) || !all(colnames(data) %in% colnames(FILLED)))
-    stop("Gap-fill mask does not line up with the imported data (Feature_ID/Sample_ID); set FORCE_RECONVERT=TRUE.")
+DETECTED_MASK <- convert_result$detected
+if (!is.null(DETECTED_MASK)) {
+  if (!all(rownames(data) %in% rownames(DETECTED_MASK)) || !all(colnames(data) %in% colnames(DETECTED_MASK)))
+    stop("Detection mask does not line up with the imported data (Feature_ID/Sample_ID); set FORCE_RECONVERT=TRUE.")
   present <- !is.na(assay(data))
-  n_filled <- sum(present & FILLED[rownames(data), colnames(data)])
-  message(sprintf("==> Gap-fill table: %d of %d present values (%.1f%%) are gap-filled -- kept as values, not counted as detected",
+  n_filled <- sum(present & !DETECTED_MASK[rownames(data), colnames(data)])
+  message(sprintf("==> Detection table: %d of %d present values (%.1f%%) are gap-filled (not detected) -- kept as values, not counted as detected",
                   n_filled, sum(present), 100 * n_filled / max(sum(present), 1)))
 }
 
@@ -489,7 +490,7 @@ for (qc_group in c("QC", "ltQC")) {
   qc_cols <- which(colData(data)$QC == qc_group)
   if (length(qc_cols) == 0) next
   mat_qc    <- assay(data)[, qc_cols, drop = FALSE]
-  detect_qc <- colMeans(detected_matrix(data, FILLED)[, qc_cols, drop = FALSE] & !is.na(mat_qc) & mat_qc > 0)
+  detect_qc <- colMeans(detected_matrix(data, DETECTED_MASK)[, qc_cols, drop = FALSE] & !is.na(mat_qc) & mat_qc > 0)
   bad_qc    <- qc_cols[detect_qc < MIN_QC_SAMPLE_DETECTION]
   if (length(bad_qc) > 0) {
     bad_names <- colData(data)$Sample_ID[bad_qc]
@@ -522,7 +523,7 @@ for (qc_group in c("QC", "ltQC")) {
 if (MIN_SAMPLE_DETECTION > 0) {
   samp_cols    <- which(colData(data)$QC == "Sample")
   mat_samp     <- assay(data)[, samp_cols, drop = FALSE]
-  detect_samp  <- colMeans(detected_matrix(data, FILLED)[, samp_cols, drop = FALSE] & !is.na(mat_samp) & mat_samp > 0)
+  detect_samp  <- colMeans(detected_matrix(data, DETECTED_MASK)[, samp_cols, drop = FALSE] & !is.na(mat_samp) & mat_samp > 0)
   bad_samp     <- samp_cols[detect_samp < MIN_SAMPLE_DETECTION]
   if (length(bad_samp) > 0) {
     bad_samp_names <- colData(data)$Sample_ID[bad_samp]
@@ -565,7 +566,7 @@ if (QC_OUTLIER_MAD_K > 0) {
 # QC detection filter (notame's flag_detection(), run on a copy where
 # gap-filled values are blanked so they don't count as detected)
 det_view <- data
-assay(det_view, 1)[!detected_matrix(data, FILLED)] <- NA
+assay(det_view, 1)[!detected_matrix(data, DETECTED_MASK)] <- NA
 det_view <- drop_flagged(flag_detection(det_view, qc_limit = QC_DETECTION_LIMIT))
 data <- data[rownames(det_view), ]
 rowData(data)$Detection_rate_QC <- rowData(det_view)$Detection_rate_QC
@@ -574,7 +575,7 @@ n_after_qc <- nrow(data)
 
 # Biological sample detection filter
 sample_idx  <- which(colData(data)$QC == "Sample")
-detect_rate <- rowMeans(detected_matrix(data, FILLED)[, sample_idx, drop = FALSE])
+detect_rate <- rowMeans(detected_matrix(data, DETECTED_MASK)[, sample_idx, drop = FALSE])
 data        <- data[detect_rate >= SAMPLE_DETECTION_LIMIT, ]
 n_after_sample <- nrow(data)
 
@@ -602,7 +603,7 @@ n_after_zerovar <- nrow(data)
 if (MIN_BATCH_DETECTION > 0) {
   cd_batch  <- as.data.frame(colData(data))
   batches   <- unique(cd_batch$Batch)
-  det       <- detected_matrix(data, FILLED)
+  det       <- detected_matrix(data, DETECTED_MASK)
   batch_det <- do.call(cbind, lapply(batches, function(b) {
     idx <- which(cd_batch$Batch == b)
     rowSums(det[, idx, drop = FALSE])
@@ -626,7 +627,7 @@ n_after_batchdet <- nrow(data)
 if (MIN_BATCH_DETECTION_FRAC > 0) {
   cd_batch_frac  <- as.data.frame(colData(data))
   batches_frac   <- unique(cd_batch_frac$Batch)
-  det            <- detected_matrix(data, FILLED)
+  det            <- detected_matrix(data, DETECTED_MASK)
   batch_det_frac <- do.call(cbind, lapply(batches_frac, function(b) {
     idx <- which(cd_batch_frac$Batch == b)
     rowMeans(det[, idx, drop = FALSE])
@@ -679,9 +680,9 @@ print(filter_log, row.names = FALSE)
 write.csv(filter_log, file.path(interdir, "prefilter_log.csv"), row.names = FALSE)
 
 bq <- report_batch_summary(data, file = file.path(interdir, "batch_summary.csv"),
-                           detected = detected_matrix(data, FILLED))
+                           detected = detected_matrix(data, DETECTED_MASK))
 report_sample_detection(data, file = file.path(interdir, "sample_detection_rate.csv"),
-                        detected = detected_matrix(data, FILLED))
+                        detected = detected_matrix(data, DETECTED_MASK))
 
 # Merge in how many samples (by type) were removed per batch during the
 # filtering above -- detection-rate and multivariate-outlier checks combined
@@ -749,7 +750,7 @@ resolved_param <- function(key) {
     IN_XLSX           = if (input_mode == "msdial") in_xlsx else "(n/a)",
     IN_FEATURE_TABLE  = if (input_mode == "xcms") in_feature_table else "(n/a)",
     IN_SAMPLE_SHEET   = if (input_mode == "xcms") in_sample_sheet else "(n/a)",
-    IN_FILL_TABLE     = if (input_mode != "xcms") "(n/a)" else if (in_fill_table == "") "(none)" else in_fill_table,
+    IN_DETECTED_TABLE = if (input_mode != "xcms") "(n/a)" else if (in_detected_table == "") "(none)" else in_detected_table,
     IN_SAMPLE_QC      = if (input_mode != "xcms") "(n/a)" else if (in_sample_qc == "") "(none)" else in_sample_qc,
     PROJECT_FOLDER    = project_folder,
     COLUMN            = column,
