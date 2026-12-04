@@ -600,6 +600,18 @@ n_after_zerovar <- nrow(data)
 # this filter unconditional is what prevents "weak" sliding into "absent".
 # See MAX_BATCH_MISSINGNESS below for removing a consistently bad batch
 # outright instead, if that's the better fix for a specific batch.
+# Per-batch attribution of the two filters below, summed into
+# batch_summary.csv (n_features_failed / n_features_only_cause) and logged,
+# so one batch removing most of the features is visible.
+batch_veto <- NULL
+log_batch_veto <- function(v, step) {
+  if (sum(v$failed) == 0) return(invisible())
+  message("==> ", step, ": removed features per batch (failed here / removed only because of this batch):")
+  v <- v[order(-v$only_cause, -v$failed), ]
+  for (k in seq_len(nrow(v)))
+    message("    ", v$Batch[k], ": ", v$failed[k], " / ", v$only_cause[k])
+  batch_veto <<- rbind(batch_veto, v)
+}
 if (MIN_BATCH_DETECTION > 0) {
   cd_batch  <- as.data.frame(colData(data))
   batches   <- unique(cd_batch$Batch)
@@ -608,7 +620,10 @@ if (MIN_BATCH_DETECTION > 0) {
     idx <- which(cd_batch$Batch == b)
     rowSums(det[, idx, drop = FALSE])
   }))
+  colnames(batch_det) <- batches
   pass_batches <- apply(batch_det, 1, function(x) all(x >= MIN_BATCH_DETECTION))
+  log_batch_veto(batch_veto_counts(batch_det < MIN_BATCH_DETECTION, 1),
+                 sprintf("Per-batch detection (>= %d per batch)", MIN_BATCH_DETECTION))
   data <- data[pass_batches, ]
 }
 n_after_batchdet <- nrow(data)
@@ -632,8 +647,11 @@ if (MIN_BATCH_DETECTION_FRAC > 0) {
     idx <- which(cd_batch_frac$Batch == b)
     rowMeans(det[, idx, drop = FALSE])
   }))
+  colnames(batch_det_frac) <- batches_frac
   pass_batches_frac <- apply(batch_det_frac, 1,
                               function(x) mean(x >= MIN_BATCH_DETECTION_FRAC) >= MIN_BATCH_PASS_FRAC)
+  log_batch_veto(batch_veto_counts(batch_det_frac < MIN_BATCH_DETECTION_FRAC, MIN_BATCH_PASS_FRAC),
+                 sprintf("Per-batch detection (>= %.0f%% per batch)", MIN_BATCH_DETECTION_FRAC * 100))
   data <- data[pass_batches_frac, ]
 }
 n_after_batchdetfrac <- nrow(data)
@@ -713,6 +731,16 @@ bq$n_ltQC_removed   <- n_ltQC_removed[bq$Batch]
 # Combined total -- lets a batch that's disproportionately affected stand out
 # at a glance, rather than having to sum the three type columns by eye.
 bq$n_removed_total  <- bq$n_sample_removed + bq$n_QC_removed + bq$n_ltQC_removed
+# Features removed by the per-batch detection filters, attributed per batch
+# (see batch_veto_counts()): failed there / removed only because of it.
+veto_sum <- function(col) {
+  if (is.null(batch_veto)) return(setNames(rep(0L, nrow(bq)), bq$Batch))
+  x <- tapply(batch_veto[[col]], factor(batch_veto$Batch, levels = bq$Batch), sum)
+  x[is.na(x)] <- 0L
+  setNames(as.integer(x), bq$Batch)
+}
+bq$n_features_failed     <- veto_sum("failed")[bq$Batch]
+bq$n_features_only_cause <- veto_sum("only_cause")[bq$Batch]
 
 # report_batch_summary() already printed its own columns to the console
 # before these removed-count columns existed -- re-print here so the console

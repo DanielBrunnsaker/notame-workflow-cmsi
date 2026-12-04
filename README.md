@@ -524,6 +524,13 @@ Applied before correction, in order:
 
 Sample removals are listed per batch in `batch_summary.csv`; feature counts after each step are in `prefilter_log.csv`.
 
+To find a batch that removes many features in steps 9–10, `batch_summary.csv` has two columns, also printed in the log at each step:
+
+- `n_features_failed`: removed features that missed the bar in that batch.
+- `n_features_only_cause`: removed features that would have been kept without that batch.
+
+If one batch dominates `n_features_only_cause`, check its sample count and missingness in the same file. If the batch is the problem, remove it (for XCMS input, mark its samples `exclude_for_downstream`) instead of loosening the filters.
+
 ## Sample types
 
 Sample types are inferred from filenames. The following are recognised:

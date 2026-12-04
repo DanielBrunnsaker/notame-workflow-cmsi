@@ -47,6 +47,12 @@ check("QC_RSD_FILTER keeps a stable feature",                    keep[1])
 check("QC_RSD_FILTER removes a feature failing everywhere, despite a QC-less batch", !keep[2])
 check("QC_RSD_FILTER removes a feature failing in 50% of evaluable batches",        !keep[3])
 
+# Per-batch filter attribution: B3 alone removes f1; f2 fails in B1 and B3.
+fail <- cbind(B1 = c(FALSE, TRUE, FALSE), B2 = c(FALSE, FALSE, FALSE), B3 = c(TRUE, TRUE, FALSE))
+v <- batch_veto_counts(fail, 1)
+check("batch_veto_counts attributes removed features to batches",
+      identical(v$failed, c(1, 0, 2)) && identical(v$only_cause, c(0L, 0L, 1L)))
+
 # ── Drift correction ────────────────────────────────────────────────────────
 set.seed(1)
 n <- 30; inj <- 1:n

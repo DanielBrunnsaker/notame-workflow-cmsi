@@ -175,6 +175,24 @@ detected_matrix <- function(se, detected_mask = NULL) {
   det
 }
 
+# Which batch is removing features in the per-batch detection filters.
+# `fail` is a feature x batch logical matrix (TRUE = the feature misses the
+# bar in that batch, columns named by batch); a feature is kept when it
+# passes in >= pass_frac of batches. Per batch: `failed` = removed features
+# that fail in it, `only_cause` = removed features that would have been kept
+# if that batch were left out. One batch with a large only_cause is the batch
+# to look at.
+batch_veto_counts <- function(fail, pass_frac = 1) {
+  removed <- rowMeans(!fail) < pass_frac
+  only <- vapply(seq_len(ncol(fail)), function(j) {
+    others <- fail[, -j, drop = FALSE]
+    kept_without <- if (ncol(others) == 0) rep(FALSE, nrow(fail)) else rowMeans(!others) >= pass_frac
+    sum(removed & fail[, j] & kept_without)
+  }, integer(1))
+  data.frame(Batch = colnames(fail), failed = colSums(fail & removed), only_cause = only,
+             stringsAsFactors = FALSE, row.names = NULL)
+}
+
 report_sample_detection <- function(se, file = NULL, detected = NULL) {
   mat <- assay(se, 1)
   cd  <- as.data.frame(colData(se))
