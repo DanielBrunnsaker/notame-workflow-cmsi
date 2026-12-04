@@ -88,6 +88,8 @@ check_waveica_k_list <- function(problems, name, values, min = NULL) {
 }
 
 run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sample_sheet, in_fill_table = "",
+                                  in_sample_qc = "", qc_min_injection_ratio = 0.35,
+                                  sample_min_injection_ratio = 0.2, sample_weak_injection_ratio = 0.5,
                                   project_folder, column, polarity,
                                   correction_methods, normalization,
                                   qc_detection_limit, sample_detection_limit,
@@ -164,6 +166,13 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
         problems <- c(problems, paste0("IN_FILL_TABLE must be a .csv file: ", in_fill_table))
       }
     }
+    if (in_sample_qc != "") {
+      if (!file.exists(in_sample_qc)) {
+        problems <- c(problems, paste0("IN_SAMPLE_QC does not exist: ", in_sample_qc))
+      } else if (!grepl("\\.csv$", in_sample_qc, ignore.case = TRUE)) {
+        problems <- c(problems, paste0("IN_SAMPLE_QC must be a .csv file: ", in_sample_qc))
+      }
+    }
   }
 
   if (!dir.exists(project_folder)) {
@@ -203,6 +212,9 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
   problems <- check_numeric(problems, "LOW_INT_PERCENTILE",      low_int_percentile,      min = 0, max = 1)
   problems <- check_numeric(problems, "MIN_QC_SAMPLE_DETECTION", min_qc_sample_detection, min = 0, max = 1)
   problems <- check_numeric(problems, "MIN_SAMPLE_DETECTION",    min_sample_detection,    min = 0, max = 1)
+  problems <- check_numeric(problems, "QC_MIN_INJECTION_RATIO",      qc_min_injection_ratio,      min = 0, max = 1)
+  problems <- check_numeric(problems, "SAMPLE_MIN_INJECTION_RATIO",  sample_min_injection_ratio,  min = 0, max = 1)
+  problems <- check_numeric(problems, "SAMPLE_WEAK_INJECTION_RATIO", sample_weak_injection_ratio, min = 0, max = 1)
   problems <- check_numeric(problems, "QC_OUTLIER_MAD_K", qc_outlier_mad_k, min = 0)
   problems <- check_numeric(problems, "QC_OUTLIER_MIN_N", qc_outlier_min_n, min = 1)
   problems <- check_numeric(problems, "RSD_THRESHOLD",           rsd_threshold,           min = 0)

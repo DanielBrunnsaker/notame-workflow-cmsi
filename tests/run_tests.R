@@ -178,5 +178,16 @@ check("XCMS gap-fill mask lines up by feature and sample name, and filled values
       identical(unname(detected_matrix(se_x[2:1, 3:1], xr$filled)),
                 rbind(c(FALSE, TRUE, TRUE), c(TRUE, FALSE, TRUE))))
 
+# ── IN_SAMPLE_QC rule ───────────────────────────────────────────────────────
+qcf <- tempfile(fileext = ".csv")
+write.csv(data.frame(sample_label = c("q_ok", "q_low", "q_shift", "s_low", "s_weak_shift", "s_weak", "b_shift"),
+                     injection_ratio = c(1, 0.3, 1, 0.15, 0.3, 0.3, NA),
+                     shift_flagged = c(FALSE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE)), qcf, row.names = FALSE)
+r <- suppressMessages(sample_qc_rule(qcf, c("q_ok", "q_low", "q_shift", "s_low", "s_weak_shift", "s_weak", "b_shift"),
+                                     c("QC", "QC", "ltQC", "Sample", "Sample", "Sample", "Blank"),
+                                     list(qc_min = 0.35, sample_min = 0.2, sample_weak = 0.5)))
+check("IN_SAMPLE_QC rule: strict for QC, lenient for samples, never blanks",
+      identical(!is.na(r), c(FALSE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE)))
+
 cat(if (n_fail == 0) "\nAll tests passed\n" else sprintf("\n%d test(s) FAILED\n", n_fail))
 quit(status = if (n_fail == 0) 0 else 1)

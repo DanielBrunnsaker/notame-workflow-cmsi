@@ -38,7 +38,8 @@ write_notame_format <- function(meta_block, feat_data_mat, col_ids, out_xlsx) {
 # an input file's contents, the sample-type rules, COLUMN/POLARITY, or the
 # converter code change. Content hashes, not timestamps, so switching to a
 # different (possibly older) input file is always detected.
-conversion_cache_key <- function(input_mode, input_files, column, polarity, sample_type_rules) {
+conversion_cache_key <- function(input_mode, input_files, column, polarity, sample_type_rules,
+                                 settings = NULL) {
   code_files <- c("R/notame_format.R", "R/msdial_to_notame.R", "R/xcms_to_notame.R")
   list(
     input_mode = input_mode,
@@ -46,6 +47,7 @@ conversion_cache_key <- function(input_mode, input_files, column, polarity, samp
     column     = column,
     polarity   = polarity,
     rules      = sample_type_rules,
+    settings   = settings,
     code       = unname(tools::md5sum(code_files[file.exists(code_files)]))
   )
 }

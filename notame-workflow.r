@@ -66,6 +66,8 @@ Input / output
                           * either IN_XLSX, or IN_FEATURE_TABLE + IN_SAMPLE_SHEET
   IN_FILL_TABLE           XCMS gap-fill table (.csv, TRUE = gap-filled);
                           filled values are kept but don't count as detected [none]
+  IN_SAMPLE_QC            XCMS peak-picking QC report (.csv); if set,
+                          unreliable injections are excluded by rule        [none]
   PROJECT_FOLDER          Output root (intermediates/ and output/)        required
   COLUMN                  Column type, e.g. RP | HILIC                     required
   POLARITY                POS | NEG                                        required
@@ -82,6 +84,9 @@ Correction recipes
     e.g. loess:hybrid:combat, auto:hybrid:sva, none:none:pmp_qcrsc
 
 Sample removal (before correction)
+  QC_MIN_INJECTION_RATIO  IN_SAMPLE_QC: exclude QC/ltQC below this         [0.35]
+  SAMPLE_MIN_INJECTION_RATIO  ... exclude a Sample below this              [0.2]
+  SAMPLE_WEAK_INJECTION_RATIO ... or below this with a flagged RT shift    [0.5]
   MIN_QC_SAMPLE_DETECTION Min fraction of features detected in a QC/ltQC   [0.50]
   MIN_SAMPLE_DETECTION    Same floor for biological samples (0 = off)      [0.10]
   QC_OUTLIER_MAD_K        PCA (log2) outlier rule for QC/ltQC (0 = off)    [5]
@@ -155,6 +160,7 @@ in_xlsx          <- get_env("IN_XLSX", "")
 in_feature_table <- get_env("IN_FEATURE_TABLE", "")
 in_sample_sheet  <- get_env("IN_SAMPLE_SHEET", "")
 in_fill_table    <- get_env("IN_FILL_TABLE", "")
+in_sample_qc     <- get_env("IN_SAMPLE_QC", "")
 
 has_msdial <- in_xlsx != ""
 has_xcms   <- in_feature_table != "" || in_sample_sheet != ""
@@ -167,7 +173,8 @@ if (has_msdial && has_xcms) {
   input_mode <- "xcms"
 } else if (has_msdial) {
   input_mode <- "msdial"
-  if (in_fill_table != "") stop("IN_FILL_TABLE is only used with XCMS input (IN_FEATURE_TABLE + IN_SAMPLE_SHEET).")
+  if (in_fill_table != "" || in_sample_qc != "")
+    stop("IN_FILL_TABLE and IN_SAMPLE_QC are only used with XCMS input (IN_FEATURE_TABLE + IN_SAMPLE_SHEET).")
 } else {
   stop("An input is required: set IN_XLSX (MSDIAL) or IN_FEATURE_TABLE + IN_SAMPLE_SHEET (XCMS), via env var or CONFIG_FILE.")
 }
@@ -198,6 +205,9 @@ qc_rsd_env    <- get_env("QC_RSD_FILTER", "none")
 QC_RSD_FILTER           <- if (qc_rsd_env %in% c("none", "")) NA_real_ else as.numeric(qc_rsd_env)
 MIN_QC_SAMPLE_DETECTION <- as.numeric(get_env("MIN_QC_SAMPLE_DETECTION", "0.50"))
 MIN_SAMPLE_DETECTION    <- as.numeric(get_env("MIN_SAMPLE_DETECTION", "0.10"))
+QC_MIN_INJECTION_RATIO      <- suppressWarnings(as.numeric(get_env("QC_MIN_INJECTION_RATIO", "0.35")))
+SAMPLE_MIN_INJECTION_RATIO  <- suppressWarnings(as.numeric(get_env("SAMPLE_MIN_INJECTION_RATIO", "0.2")))
+SAMPLE_WEAK_INJECTION_RATIO <- suppressWarnings(as.numeric(get_env("SAMPLE_WEAK_INJECTION_RATIO", "0.5")))
 QC_OUTLIER_MAD_K        <- as.numeric(get_env("QC_OUTLIER_MAD_K", "5"))
 QC_OUTLIER_MIN_N        <- as.integer(get_env("QC_OUTLIER_MIN_N", "3"))
 MIN_BATCH_DETECTION     <- as.integer(get_env("MIN_BATCH_DETECTION", "1"))
@@ -286,6 +296,8 @@ SEED                       <- suppressWarnings(as.integer(get_env("SEED", "42"))
 run_preflight_checks(
   input_mode = input_mode, in_xlsx = in_xlsx,
   in_feature_table = in_feature_table, in_sample_sheet = in_sample_sheet, in_fill_table = in_fill_table,
+  in_sample_qc = in_sample_qc, qc_min_injection_ratio = QC_MIN_INJECTION_RATIO,
+  sample_min_injection_ratio = SAMPLE_MIN_INJECTION_RATIO, sample_weak_injection_ratio = SAMPLE_WEAK_INJECTION_RATIO,
   project_folder = project_folder, column = column, polarity = polarity,
   correction_methods = CORRECTION_METHODS, normalization = NORMALIZATION,
   qc_detection_limit = QC_DETECTION_LIMIT, sample_detection_limit = SAMPLE_DETECTION_LIMIT,
@@ -354,9 +366,14 @@ dir.create(interdir, showWarnings = FALSE, recursive = TRUE)
 # is keyed on the input files' contents (md5), the sample-type rules and the
 # converter code itself -- not on timestamps, which miss e.g. pointing
 # IN_XLSX at a different, older file.
-input_files     <- if (input_mode == "xcms") c(in_feature_table, in_sample_sheet, if (in_fill_table != "") in_fill_table) else in_xlsx
+input_files     <- if (input_mode == "xcms") c(in_feature_table, in_sample_sheet, if (in_fill_table != "") in_fill_table,
+                                               if (in_sample_qc != "") in_sample_qc) else in_xlsx
+sample_qc_thresholds <- if (in_sample_qc != "") list(qc_min = QC_MIN_INJECTION_RATIO,
+                                                     sample_min = SAMPLE_MIN_INJECTION_RATIO,
+                                                     sample_weak = SAMPLE_WEAK_INJECTION_RATIO)
 annotations_rds <- file.path(interdir, "conversion_annotations.rds")
-cache_key <- conversion_cache_key(input_mode, input_files, column, polarity, sample_type_rules)
+cache_key <- conversion_cache_key(input_mode, input_files, column, polarity, sample_type_rules,
+                                  settings = sample_qc_thresholds)
 cached    <- if (!FORCE_RECONVERT && file.exists(out_xlsx) && file.exists(annotations_rds))
                tryCatch(readRDS(annotations_rds), error = function(e) NULL) else NULL
 
@@ -367,7 +384,9 @@ if (!is.null(cached) && identical(cached$cache_key, cache_key)) {
 } else {
   convert_result <- if (input_mode == "xcms") {
     xcms_to_notame(in_feature_table, in_sample_sheet, out_xlsx, column, polarity,
-                   fill_table_csv = if (in_fill_table != "") in_fill_table)
+                   fill_table_csv = if (in_fill_table != "") in_fill_table,
+                   sample_qc_csv = if (in_sample_qc != "") in_sample_qc,
+                   sample_qc_thresholds = sample_qc_thresholds)
   } else {
     msdial_to_notame(in_xlsx, out_xlsx, sample_type_rules = sample_type_rules)
   }
@@ -376,6 +395,10 @@ if (!is.null(cached) && identical(cached$cache_key, cache_key)) {
 }
 
 mode_name           <- convert_result$mode
+# Samples left out before import (exclude_for_downstream, IN_SAMPLE_QC rule,
+# no column in the feature table), with reasons -- XCMS input only.
+if (!is.null(convert_result$excluded))
+  write.csv(convert_result$excluded, file.path(interdir, "excluded_samples.csv"), row.names = FALSE)
 feature_annotations <- convert_result$annotations
 
 message("==> Importing")
@@ -727,6 +750,7 @@ resolved_param <- function(key) {
     IN_FEATURE_TABLE  = if (input_mode == "xcms") in_feature_table else "(n/a)",
     IN_SAMPLE_SHEET   = if (input_mode == "xcms") in_sample_sheet else "(n/a)",
     IN_FILL_TABLE     = if (input_mode != "xcms") "(n/a)" else if (in_fill_table == "") "(none)" else in_fill_table,
+    IN_SAMPLE_QC      = if (input_mode != "xcms") "(n/a)" else if (in_sample_qc == "") "(none)" else in_sample_qc,
     PROJECT_FOLDER    = project_folder,
     COLUMN            = column,
     POLARITY          = polarity,

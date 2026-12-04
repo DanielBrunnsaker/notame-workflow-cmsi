@@ -36,7 +36,8 @@
 #   <mode>_Datafile <- sample sheet's `filename` column
 #
 # Optional fill_table_csv (IN_FILL_TABLE): which values XCMS gap-filled; see
-# read_fill_table() below.
+# read_fill_table() below. Optional sample_qc_csv (IN_SAMPLE_QC): excludes
+# unreliable injections by rule; see sample_qc_rule() below.
 # ─────────────────────────────────────────────────────────────────────────────
 
 DEFAULT_XCMS_SAMPLE_TYPE_MAP <- c(
@@ -52,7 +53,8 @@ DEFAULT_XCMS_SAMPLE_TYPE_MAP <- c(
 )
 
 xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
-                            column, polarity, sample_type_map = NULL, fill_table_csv = NULL) {
+                            column, polarity, sample_type_map = NULL, fill_table_csv = NULL,
+                            sample_qc_csv = NULL, sample_qc_thresholds = NULL) {
   type_map <- if (is.null(sample_type_map)) DEFAULT_XCMS_SAMPLE_TYPE_MAP else sample_type_map
 
   sheet <- read.xlsx(sample_sheet_xlsx, sheet = 1)
@@ -85,6 +87,37 @@ xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
   }
   sheet <- sheet[keep, , drop = FALSE]
 
+  # Exclusions after peak picking. A row can be excluded by the sheet's own
+  # exclude_for_downstream column, or by the IN_SAMPLE_QC rule (see
+  # sample_qc_rule()). Every excluded row is logged with its reason and
+  # returned in `excluded` (written to intermediates/excluded_samples.csv).
+  mapped_type <- function(x) ifelse(x %in% names(type_map), type_map[x], "Sample")
+  reason <- rep(NA_character_, nrow(sheet))
+  if ("exclude_for_downstream" %in% colnames(sheet)) {
+    raw  <- sheet$exclude_for_downstream
+    excl <- as.logical(trimws(raw))
+    bad  <- is.na(excl) & !is.na(raw) & trimws(raw) != ""
+    if (any(bad))
+      stop("sample_sheet column exclude_for_downstream must be TRUE/FALSE, got e.g.: ",
+           paste(head(unique(raw[bad]), 3), collapse = ", "))
+    excl[is.na(excl)] <- FALSE
+    user <- if ("exclude_reason" %in% colnames(sheet)) trimws(as.character(sheet$exclude_reason)) else rep(NA, nrow(sheet))
+    reason[excl] <- ifelse(is.na(user[excl]) | user[excl] == "", "exclude_for_downstream",
+                           paste0("exclude_for_downstream: ", user[excl]))
+  }
+  if (!is.null(sample_qc_csv)) {
+    rule <- sample_qc_rule(sample_qc_csv, sheet$sample_label, mapped_type(sheet$sample_type), sample_qc_thresholds)
+    reason[is.na(reason)] <- rule[is.na(reason)]
+  }
+  excluded <- data.frame(sample_label = sheet$sample_label, sample_type = sheet$sample_type,
+                         batch_plate = sheet$batch_plate, reason = reason,
+                         stringsAsFactors = FALSE)[!is.na(reason), , drop = FALSE]
+  if (nrow(excluded) > 0) {
+    message("==> Excluding ", nrow(excluded), " sample(s) after peak picking:\n",
+            paste0("    ", excluded$sample_label, " -- ", excluded$reason, collapse = "\n"))
+    sheet <- sheet[is.na(reason), , drop = FALSE]
+  }
+
   needs_review <- if ("needs_review" %in% colnames(sheet)) as.logical(sheet$needs_review) else logical(nrow(sheet))
   if (any(needs_review, na.rm = TRUE))
     warning("sample_sheet has ", sum(needs_review, na.rm = TRUE),
@@ -109,6 +142,16 @@ xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
   if (length(sample_cols) == 0)
     stop("No feature_table columns match any sample_sheet$sample_label for COLUMN=",
          column, ", POLARITY=", polarity)
+  not_in_ft <- setdiff(sheet$sample_label, colnames(ft))
+  if (length(not_in_ft) > 0) {
+    message("==> ", length(not_in_ft), " included sample_sheet row(s) have no column in the feature table ",
+            "and are skipped (e.g. failed injections): ", paste(head(not_in_ft, 10), collapse = ", "),
+            if (length(not_in_ft) > 10) ", ..." else "")
+    m <- match(not_in_ft, sheet$sample_label)
+    excluded <- rbind(excluded, data.frame(sample_label = not_in_ft, sample_type = sheet$sample_type[m],
+                                           batch_plate = sheet$batch_plate[m], reason = "not in feature table",
+                                           stringsAsFactors = FALSE))
+  }
 
   dup_ft_cols <- intersect(unique(colnames(ft)[duplicated(colnames(ft))]), sample_cols)
   if (length(dup_ft_cols) > 0)
@@ -192,7 +235,48 @@ xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
   filled <- if (is.null(fill_table_csv)) NULL else
     read_fill_table(fill_table_csv, ft$feature, sample_cols, feature_ids, col_ids)
 
-  invisible(list(mode = mode_name, annotations = annot_df, filled = filled))
+  invisible(list(mode = mode_name, annotations = annot_df, filled = filled, excluded = excluded))
+}
+
+# IN_SAMPLE_QC rule: excludes injections the peak-picking QC report shows to
+# be unreliable. Needs columns sample_label, injection_ratio (peak count
+# relative to the batch reference) and shift_flagged (retention-time shift
+# flagged by alignment). `type` is the internal type of each label.
+#   QC/ltQC: injection_ratio < qc_min, or shift flagged
+#   Sample:  injection_ratio < sample_min, or
+#            injection_ratio < sample_weak together with a flagged shift
+#   other types (blanks etc.): never
+# QC injections should be identical, so any deviation counts; for samples a
+# low peak count alone may be biology, so only a large drop excludes, or a
+# moderate drop combined with poor alignment (the values may then sit on the
+# wrong features whatever the cause). A missing ratio or flag never excludes.
+# Returns the reason per label, NA = kept.
+sample_qc_rule <- function(path, labels, type, th) {
+  q <- read.csv(path, check.names = FALSE, stringsAsFactors = FALSE)
+  miss <- setdiff(c("sample_label", "injection_ratio", "shift_flagged"), colnames(q))
+  if (length(miss) > 0) stop("IN_SAMPLE_QC is missing column(s): ", paste(miss, collapse = ", "))
+  dup <- intersect(q$sample_label[duplicated(q$sample_label)], labels)
+  if (length(dup) > 0) stop("IN_SAMPLE_QC has duplicate sample_label(s): ", paste(head(dup, 5), collapse = ", "))
+  q <- q[match(labels, q$sample_label), , drop = FALSE]
+  n_none <- sum(is.na(q$sample_label))
+  if (n_none > 0) message("==> IN_SAMPLE_QC has no row for ", n_none, " sample(s); the rule is not applied to them")
+
+  ratio <- suppressWarnings(as.numeric(q$injection_ratio))
+  shift <- as.logical(trimws(q$shift_flagged)) %in% TRUE
+  below <- function(t) !is.na(ratio) & ratio < t
+  is_qc <- type %in% c("QC", "ltQC")
+  is_s  <- type == "Sample"
+  r <- rep(NA_character_, length(labels))
+  set <- function(r, hit, txt) { r[hit & is.na(r)] <- txt[hit & is.na(r)]; r }
+  r <- set(r, is_qc & below(th$qc_min),
+           sprintf("sample QC: %s injection_ratio %.2f < %.2f", type, ratio, th$qc_min))
+  r <- set(r, is_qc & shift, sprintf("sample QC: %s retention-time shift flagged", type))
+  r <- set(r, is_s & below(th$sample_min),
+           sprintf("sample QC: Sample injection_ratio %.2f < %.2f", ratio, th$sample_min))
+  r <- set(r, is_s & below(th$sample_weak) & shift,
+           sprintf("sample QC: Sample injection_ratio %.2f < %.2f and retention-time shift flagged",
+                   ratio, th$sample_weak))
+  r
 }
 
 # Optional gap-fill table (IN_FILL_TABLE): a `feature` column plus one

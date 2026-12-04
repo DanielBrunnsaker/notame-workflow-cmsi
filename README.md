@@ -187,7 +187,13 @@ otherwise). Rows are
 filtered to `include == TRUE` and to the requested `COLUMN`/`POLARITY`
 (case-insensitive); the run fails with a clear error if nothing matches. A
 row with `needs_review == TRUE` that's still included triggers a warning
-rather than being dropped.
+rather than being dropped. Optional **`exclude_for_downstream`** (TRUE/FALSE):
+`TRUE` leaves a sample out of this pipeline while `include` keeps its own
+meaning (input to peak picking) -- use it for samples excluded after peak
+picking/alignment. Each excluded sample is listed in the log, with the
+sheet's `exclude_reason` column when present. Included rows without a column
+in the feature table (e.g. dropped during peak picking) are skipped and
+listed in the log too.
 
 `sample_type` is mapped to the pipeline's internal QC vocabulary via a
 built-in table (not config-overridable, since this field is already an
@@ -220,6 +226,31 @@ missingness columns of `sample_detection_rate.csv` and `batch_summary.csv`.
 Without a fill table every non-missing value counts as detected. The log
 reports the share of values that were gap-filled.
 
+**`IN_SAMPLE_QC`** (csv, optional) is the peak-picking QC report, one row per
+injection. Setting it turns on a rule that excludes unreliable injections
+before anything else runs. It needs columns `sample_label`, `injection_ratio`
+(peak count relative to the batch reference) and `shift_flagged`
+(retention-time shift flagged by alignment); other columns are ignored. The
+rule, using the sheet's `sample_type`:
+
+| Type | Excluded if |
+|---|---|
+| QC, ltQC | `injection_ratio` < `QC_MIN_INJECTION_RATIO` (0.35), **or** `shift_flagged` |
+| Sample | `injection_ratio` < `SAMPLE_MIN_INJECTION_RATIO` (0.2), **or** `injection_ratio` < `SAMPLE_WEAK_INJECTION_RATIO` (0.5) **and** `shift_flagged` |
+| Blank and other types | never |
+
+QC injections should be identical, so any deviation counts. For study samples
+a low peak count alone may be biology, so only a large drop excludes, or a
+moderate drop together with poor alignment (the values may then sit on the
+wrong features, whatever the cause). A missing ratio or flag never excludes,
+and a sample without a row in the report is kept (the log says how many).
+
+**Excluded samples are recorded.** Every sample left out before import is
+listed with its reason in `intermediates/excluded_samples.csv` and in the log:
+`exclude_for_downstream` (with `exclude_reason`), the `IN_SAMPLE_QC` rule, or
+no column in the feature table. The pipeline's own later removals (detection
+rate, QC outliers) are in the log and counted per batch in `batch_summary.csv`.
+
 Since this pipeline doesn't produce metabolite annotations, the
 `Adduct_type`/`Metabolite_name` output columns are left blank for XCMS runs;
 `Fill_pct` is computed from `npeaks` (features actually detected) as a
@@ -233,6 +264,7 @@ directly analogous substitute.
 | `IN_XLSX` | Yes\* | — | Path to MSDIAL alignment export (.xlsx). \*Required unless `IN_FEATURE_TABLE`+`IN_SAMPLE_SHEET` are set instead |
 | `IN_FEATURE_TABLE` | Yes\* | — | Path to an XCMS-based feature table (.csv) — alternative to `IN_XLSX`, see [XCMS input](#xcms-input) |
 | `IN_SAMPLE_SHEET` | Yes\* | — | Path to the XCMS pipeline's sample sheet (.xlsx) — required together with `IN_FEATURE_TABLE` |
+| `IN_SAMPLE_QC` | No | — | XCMS input only: peak-picking QC report (.csv). If set, unreliable injections are excluded by rule — see [XCMS input](#xcms-input) |
 | `IN_FILL_TABLE` | No | — | XCMS input only: gap-fill table (.csv, `TRUE` = gap-filled). Gap-filled values are kept as values but don't count as detected in any detection filter — see [XCMS input](#xcms-input) |
 | `PROJECT_FOLDER` | Yes | — | Root output directory |
 | `FORCE_RECONVERT` | No | `FALSE` | Force re-running the conversion step even if a cached result from a previous run is found |
@@ -243,6 +275,9 @@ directly analogous substitute.
 | `SAMPLE_DETECTION_LIMIT` | No | `0.20` | Min detection rate in biological samples |
 | `MIN_SAMPLE_DETECTION` | No | `0.10` | Min fraction of features detected in a biological sample for it to be kept. A floor for failed/empty injections, not an outlier test — removed before correction because a near-empty injection would otherwise feed its LoD/2 placeholders into its batch's drift and ComBat fits. Set to `0` to disable |
 | `MIN_QC_SAMPLE_DETECTION` | No | `0.50` | Min fraction of features detected in a QC or ltQC sample for it to be used as reference. Samples below this are removed before processing (e.g. empty injections) |
+| `QC_MIN_INJECTION_RATIO` | No | `0.35` | With `IN_SAMPLE_QC`: exclude a QC/ltQC whose `injection_ratio` is below this (also excluded if `shift_flagged`) |
+| `SAMPLE_MIN_INJECTION_RATIO` | No | `0.2` | With `IN_SAMPLE_QC`: exclude a Sample whose `injection_ratio` is below this |
+| `SAMPLE_WEAK_INJECTION_RATIO` | No | `0.5` | With `IN_SAMPLE_QC`: exclude a Sample below this ratio **and** with `shift_flagged` |
 | `QC_OUTLIER_MAD_K` | No | `5` | Multivariate outlier check for QC/ltQC samples, run separately per group and per batch, after `MIN_QC_SAMPLE_DETECTION`'s removal. A sample is flagged if its PCA-space distance (log2 intensities, unit-variance scaled, top 5 PCs) from its batch group's median score exceeds `median(distances) + K * mad(distances)`. Lower = more aggressive; higher = more conservative. Complements `MIN_QC_SAMPLE_DETECTION` — catches a sample with a normal detection rate but an anomalous intensity profile (contamination, carryover, a degrading/recovering column). Batches with fewer than `QC_OUTLIER_MIN_N` samples of a group are skipped. Set to `0` to disable |
 | `QC_OUTLIER_MIN_N` | No | `3` | Minimum samples of a group (QC or ltQC) a batch must have for `QC_OUTLIER_MAD_K`'s check to run there. 3 is the practical floor — PCA correctly caps at 2 dimensions with 3 points and MAD of 3 distances is still well-defined (weak power, not meaningless), but 2 points give no third reference to judge "typical spread" against. Default is 3 rather than a higher conventional floor specifically because ltQC groups are often exactly 3 per batch by design — a higher default would silently skip ltQC's check in every batch for a setup like that |
 | `MIN_BATCH_DETECTION` | No | `1` | Min number of detections a feature must have in every batch. Features absent from any entire batch are removed (set to `0` to disable) |
