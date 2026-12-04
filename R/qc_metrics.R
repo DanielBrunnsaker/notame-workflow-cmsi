@@ -178,19 +178,42 @@ detected_matrix <- function(se, detected_mask = NULL) {
 # Which batch is removing features in the per-batch detection filters.
 # `fail` is a feature x batch logical matrix (TRUE = the feature misses the
 # bar in that batch, columns named by batch); a feature is kept when it
-# passes in >= pass_frac of batches. Per batch: `failed` = removed features
-# that fail in it, `only_cause` = removed features that would have been kept
-# if that batch were left out. One batch with a large only_cause is the batch
-# to look at.
+# passes in >= pass_frac of batches. Per batch, over the removed features:
+# `failed` = fails in this batch (a feature failing in several batches counts
+# in each), `failed_alone` = fails in this batch and in no other. So
+# removed = sum(failed_alone) + attr(, "n_multi") (features failing in 2+).
 batch_veto_counts <- function(fail, pass_frac = 1) {
   removed <- rowMeans(!fail) < pass_frac
-  only <- vapply(seq_len(ncol(fail)), function(j) {
-    others <- fail[, -j, drop = FALSE]
-    kept_without <- if (ncol(others) == 0) rep(FALSE, nrow(fail)) else rowMeans(!others) >= pass_frac
-    sum(removed & fail[, j] & kept_without)
-  }, integer(1))
-  data.frame(Batch = colnames(fail), failed = colSums(fail & removed), only_cause = only,
-             stringsAsFactors = FALSE, row.names = NULL)
+  n_fail  <- rowSums(fail)
+  out <- data.frame(Batch = colnames(fail),
+                    failed       = as.integer(colSums(fail & removed)),
+                    failed_alone = as.integer(colSums(fail & removed & n_fail == 1)),
+                    stringsAsFactors = FALSE, row.names = NULL)
+  attr(out, "n_removed") <- sum(removed)
+  attr(out, "n_multi")   <- sum(removed & n_fail > 1)
+  out
+}
+
+# Greedy what-if for the same filter: repeatedly drop the batch whose removal
+# keeps the most extra features, up to max_steps or until nothing is gained.
+# Only this filter is re-evaluated (other filters and sample counts would
+# change too), so read it as "which batches are driving the removal", not an
+# exact feature count. Returns data.frame(step, Batch, features_regained).
+batch_drop_gain <- function(fail, pass_frac = 1, max_steps = 3) {
+  kept <- function(cols) if (length(cols) == 0) 0L else
+    sum(rowMeans(!fail[, cols, drop = FALSE]) >= pass_frac)
+  left <- colnames(fail)
+  base <- kept(left)
+  out  <- data.frame(step = integer(0), Batch = character(0), features_regained = integer(0))
+  for (s in seq_len(min(max_steps, ncol(fail) - 1))) {
+    gains <- vapply(left, function(b) kept(setdiff(left, b)), integer(1)) - base
+    if (max(gains) <= 0) break
+    b    <- left[which.max(gains)]
+    out  <- rbind(out, data.frame(step = s, Batch = b, features_regained = max(gains)))
+    base <- base + max(gains)
+    left <- setdiff(left, b)
+  }
+  out
 }
 
 report_sample_detection <- function(se, file = NULL, detected = NULL) {

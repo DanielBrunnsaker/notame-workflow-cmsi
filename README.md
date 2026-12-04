@@ -484,6 +484,7 @@ intermediates/
                                     # code are unchanged (FORCE_RECONVERT=TRUE to bypass)
     prefilter_log.csv               # feature counts after each filter step
     batch_summary.csv               # pre-correction per-batch missingness/QC-RSD
+    batch_detection_filter.csv      # per-batch attribution of the per-batch detection filters (only if they removed features)
     run_log.csv                     # per-method success/failure, timing, feature count
     run_parameters.txt              # every setting's resolved value, seed, pipeline commit
 ```
@@ -524,12 +525,14 @@ Applied before correction, in order:
 
 Sample removals are listed per batch in `batch_summary.csv`; feature counts after each step are in `prefilter_log.csv`.
 
-To find a batch that removes many features in steps 9–10, `batch_summary.csv` has two columns, also printed in the log at each step:
+To find a batch that removes many features in steps 9–10, each step logs a per-batch table and writes it to `intermediates/batch_detection_filter.csv`. Over the features that step removed:
 
-- `n_features_failed`: removed features that missed the bar in that batch.
-- `n_features_only_cause`: removed features that would have been kept without that batch.
+- `failed`: features that missed the bar in this batch. A feature failing in several batches counts in each.
+- `failed_alone`: features that missed the bar in this batch and in no other. Features removed = sum of `failed_alone` + features failing in 2 or more batches (both totals are in the log).
+- `n_injections` (Samples, QC and ltQC in that batch, which are what the filter counts), `median_sample_detection_pct`: few injections or low detection explain a high `failed`.
+- `drop_order`, `features_regained`: which batches to drop, in order, to keep the most features. This is computed for this filter only, so treat it as a pointer to the batches driving the removal, not an exact count.
 
-If one batch dominates `n_features_only_cause`, check its sample count and missingness in the same file. If the batch is the problem, remove it (for XCMS input, mark its samples `exclude_for_downstream`) instead of loosening the filters.
+The log warns when a step removes more than half of the features. `batch_summary.csv` has the totals over both steps as `n_features_failed` and `n_features_failed_alone`. If a batch is the problem, remove it (for XCMS input, mark its samples `exclude_for_downstream`) instead of loosening the filters.
 
 ## Sample types
 
