@@ -530,7 +530,7 @@ To find a batch that removes many features in steps 9–10, each step logs a per
 - `failed`: features that missed the bar in this batch. A feature failing in several batches counts in each.
 - `failed_alone`: features that missed the bar in this batch and in no other. Features removed = sum of `failed_alone` + features failing in 2 or more batches (both totals are in the log).
 - `n_injections` (Samples, QC and ltQC in that batch, which are what the filter counts), `median_sample_detection_pct`: few injections or low detection explain a high `failed`.
-- `drop_order`, `features_regained`: which batches to drop, in order, to keep the most features. This is computed for this filter only, so treat it as a pointer to the batches driving the removal, not an exact count.
+- `drop_order`, `features_regained`, `features_kept_after_drop`: up to 10 batches to drop, in order, to keep the most features, with the running total. Batches that fail the same features together can show +0 until their partner is dropped. This is computed for this filter only, so treat it as a pointer to the batches driving the removal, not an exact count.
 
 The log warns when a step removes more than half of the features. `batch_summary.csv` has the totals over both steps as `n_features_failed` and `n_features_failed_alone`. If a batch is the problem, remove it (for XCMS input, mark its samples `exclude_for_downstream`) instead of loosening the filters.
 

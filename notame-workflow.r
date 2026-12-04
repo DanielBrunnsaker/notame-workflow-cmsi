@@ -621,6 +621,7 @@ log_batch_veto <- function(fail, pass_frac, step, det, batch) {
   g <- batch_drop_gain(fail, pass_frac)
   v$drop_order        <- g$step[match(v$Batch, g$Batch)]
   v$features_regained <- g$features_regained[match(v$Batch, g$Batch)]
+  v$features_kept_after_drop <- g$features_kept[match(v$Batch, g$Batch)]
   v <- v[order(-v$failed, -v$failed_alone), ]
 
   n_in <- nrow(fail)
@@ -630,8 +631,9 @@ log_batch_veto <- function(fail, pass_frac, step, det, batch) {
   print(v[, c("Batch", "n_injections", "median_sample_detection_pct", "failed",
               "pct_of_removed", "failed_alone")], row.names = FALSE)
   if (nrow(g) > 0)
-    message("    Dropping batches in this order would keep (this filter only): ",
-            paste0(g$Batch, " +", g$features_regained, collapse = ", then "))
+    message("    What-if, this filter only (now ", n_in - n_removed, " of ", n_in,
+            " kept): drop ", paste0(g$Batch, " +", g$features_regained, " (", g$features_kept, ")",
+                                    collapse = ", then "))
   if (n_removed / n_in > 0.5)
     message("    WARNING: this step removed more than half of the features -- check the ",
             "batches above (few samples, low detection) before loosening the filter")

@@ -55,7 +55,14 @@ check("batch_veto_counts: removed = sum(failed_alone) + features failing in 2+ b
       identical(v$failed, c(1L, 0L, 2L)) && identical(v$failed_alone, c(0L, 0L, 1L)) &&
       attr(v, "n_removed") == sum(v$failed_alone) + attr(v, "n_multi"))
 check("batch_drop_gain drops B3 first, then B1",
-      identical(g$Batch, c("B3", "B1")) && identical(g$features_regained, c(1L, 1L)))
+      identical(g$Batch, c("B3", "B1")) && identical(g$features_regained, c(1L, 1L)) &&
+      identical(g$features_kept, c(2L, 3L)))
+# f1, f2 both fail in B1 and B2 together: dropping either alone gains nothing,
+# the pair gains 2 -- the search must not stop after the first zero-gain step.
+g <- batch_drop_gain(cbind(B1 = c(TRUE, TRUE, FALSE), B2 = c(TRUE, TRUE, FALSE),
+                           B3 = c(FALSE, FALSE, FALSE)), 1)
+check("batch_drop_gain finds batches that only help together",
+      identical(g$features_regained, c(0L, 2L)) && g$features_kept[2] == 3L)
 
 # ── Drift correction ────────────────────────────────────────────────────────
 set.seed(1)

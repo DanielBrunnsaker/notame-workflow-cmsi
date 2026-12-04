@@ -195,22 +195,28 @@ batch_veto_counts <- function(fail, pass_frac = 1) {
 }
 
 # Greedy what-if for the same filter: repeatedly drop the batch whose removal
-# keeps the most extra features, up to max_steps or until nothing is gained.
-# Only this filter is re-evaluated (other filters and sample counts would
-# change too), so read it as "which batches are driving the removal", not an
-# exact feature count. Returns data.frame(step, Batch, features_regained).
-batch_drop_gain <- function(fail, pass_frac = 1, max_steps = 3) {
-  kept <- function(cols) if (length(cols) == 0) 0L else
-    sum(rowMeans(!fail[, cols, drop = FALSE]) >= pass_frac)
+# keeps the most extra features. Ties (including "no single batch gains
+# anything", common when weak batches fail the same features together) go to
+# the batch failing the most still-removed features, so the search keeps going
+# until max_steps or until no batch fails any removed feature. Only this
+# filter is re-evaluated (other filters and sample counts would change too),
+# so read it as "which batches are driving the removal", not an exact count.
+# Returns data.frame(step, Batch, features_regained, features_kept).
+batch_drop_gain <- function(fail, pass_frac = 1, max_steps = 10) {
+  kept_rows <- function(cols) if (length(cols) == 0) rep(FALSE, nrow(fail)) else
+    rowMeans(!fail[, cols, drop = FALSE]) >= pass_frac
   left <- colnames(fail)
-  base <- kept(left)
-  out  <- data.frame(step = integer(0), Batch = character(0), features_regained = integer(0))
+  keep <- kept_rows(left)
+  out  <- data.frame(step = integer(0), Batch = character(0),
+                     features_regained = integer(0), features_kept = integer(0))
   for (s in seq_len(min(max_steps, ncol(fail) - 1))) {
-    gains <- vapply(left, function(b) kept(setdiff(left, b)), integer(1)) - base
-    if (max(gains) <= 0) break
-    b    <- left[which.max(gains)]
-    out  <- rbind(out, data.frame(step = s, Batch = b, features_regained = max(gains)))
-    base <- base + max(gains)
+    gains <- vapply(left, function(b) sum(kept_rows(setdiff(left, b))), integer(1)) - sum(keep)
+    hits  <- colSums(fail[!keep, left, drop = FALSE])
+    if (max(gains) < 0 || (max(gains) == 0 && max(hits) == 0)) break
+    b    <- left[order(-gains, -hits)[1]]
+    keep <- kept_rows(setdiff(left, b))
+    out  <- rbind(out, data.frame(step = s, Batch = b, features_regained = unname(gains[b]),
+                                  features_kept = sum(keep)))
     left <- setdiff(left, b)
   }
   out
