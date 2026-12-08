@@ -242,21 +242,19 @@ xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
 }
 
 # IN_SAMPLE_QC rule: excludes injections the peak-picking QC report shows to
-# be unreliable. Needs columns sample_label, injection_ratio (peak count
-# relative to the batch reference) and shift_flagged (retention-time shift
-# flagged by alignment). `type` is the internal type of each label.
-#   QC/ltQC: injection_ratio < qc_min, or shift flagged
-#   Sample:  injection_ratio < sample_min, or
-#            injection_ratio < sample_weak together with a flagged shift
+# be unreliable. Needs columns sample_label and injection_ratio (peak count
+# relative to the batch reference); other columns (e.g. an RT-shift flag) are
+# ignored, since retention-time alignment corrects shifts. `type` is the
+# internal type of each label.
+#   QC/ltQC: injection_ratio < qc_min
+#   Sample:  injection_ratio < sample_min
 #   other types (blanks etc.): never
-# QC injections should be identical, so any deviation counts; for samples a
-# low peak count alone may be biology, so only a large drop excludes, or a
-# moderate drop combined with poor alignment (the values may then sit on the
-# wrong features whatever the cause). A missing ratio or flag never excludes.
-# Returns the reason per label, NA = kept.
+# QC injections should be identical, so the bar is higher; for samples a low
+# peak count may be biology, so only a large drop excludes. A missing ratio
+# never excludes. Returns the reason per label, NA = kept.
 sample_qc_rule <- function(path, labels, type, th) {
   q <- read.csv(path, check.names = FALSE, stringsAsFactors = FALSE)
-  miss <- setdiff(c("sample_label", "injection_ratio", "shift_flagged"), colnames(q))
+  miss <- setdiff(c("sample_label", "injection_ratio"), colnames(q))
   if (length(miss) > 0) stop("IN_SAMPLE_QC is missing column(s): ", paste(miss, collapse = ", "))
   dup <- intersect(q$sample_label[duplicated(q$sample_label)], labels)
   if (length(dup) > 0) stop("IN_SAMPLE_QC has duplicate sample_label(s): ", paste(head(dup, 5), collapse = ", "))
@@ -265,7 +263,6 @@ sample_qc_rule <- function(path, labels, type, th) {
   if (n_none > 0) message("==> IN_SAMPLE_QC has no row for ", n_none, " sample(s); the rule is not applied to them")
 
   ratio <- suppressWarnings(as.numeric(q$injection_ratio))
-  shift <- as.logical(trimws(q$shift_flagged)) %in% TRUE
   below <- function(t) !is.na(ratio) & ratio < t
   is_qc <- type %in% c("QC", "ltQC")
   is_s  <- type == "Sample"
@@ -273,12 +270,8 @@ sample_qc_rule <- function(path, labels, type, th) {
   set <- function(r, hit, txt) { r[hit & is.na(r)] <- txt[hit & is.na(r)]; r }
   r <- set(r, is_qc & below(th$qc_min),
            sprintf("sample QC: %s injection_ratio %.2f < %.2f", type, ratio, th$qc_min))
-  r <- set(r, is_qc & shift, sprintf("sample QC: %s retention-time shift flagged", type))
   r <- set(r, is_s & below(th$sample_min),
            sprintf("sample QC: Sample injection_ratio %.2f < %.2f", ratio, th$sample_min))
-  r <- set(r, is_s & below(th$sample_weak) & shift,
-           sprintf("sample QC: Sample injection_ratio %.2f < %.2f and retention-time shift flagged",
-                   ratio, th$sample_weak))
   r
 }
 

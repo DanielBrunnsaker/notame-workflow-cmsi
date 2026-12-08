@@ -89,17 +89,17 @@ check_waveica_k_list <- function(problems, name, values, min = NULL) {
 
 run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sample_sheet, in_detected_table = "",
                                   in_sample_qc = "", qc_min_injection_ratio = 0.35,
-                                  sample_min_injection_ratio = 0.2, sample_weak_injection_ratio = 0.5,
+                                  sample_min_injection_ratio = 0.2,
                                   project_folder, column, polarity,
                                   correction_methods, normalization,
                                   qc_detection_limit, sample_detection_limit,
                                   low_int_filter_frac, low_int_percentile,
                                   min_qc_sample_detection, min_sample_detection, min_batch_detection,
                                   min_batch_detection_frac, min_batch_pass_frac,
-                                  batch_detection_mad_k = 2.5, max_batch_removed_frac = 0.5,
+                                  batch_missing_mad_k = 2.5, max_batch_removed_frac = 1,
                                   min_batch_samples = 10L, batch_qc_remove = TRUE,
                                   qc_outlier_mad_k, qc_outlier_min_n,
-                                  rsd_threshold, d_ratio_threshold = 0.5, ruv_k, serrf_num, loess_qc_span,
+                                  rsd_threshold, d_ratio_threshold = 0.5, qc_reference = "QC", ruv_k, serrf_num, loess_qc_span,
                                   loess_sample_span, drift_sample_min_obs,
                                   drift_min_qc_per_batch, drift_min_qc_nonlinear = 8L,
                                   drift_min_ltqc_validate, drift_min_qc_coverage,
@@ -110,14 +110,13 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
                                   huber_qc_k, huber_sample_k, sva_n_sv,
                                   spline_qc_spar, spline_sample_spar,
                                   loess_qc_cv_spans, huber_qc_cv_ks, spline_qc_cv_spars,
-                                  waveica_alpha, waveica_cutoff, waveica_k, waveica_eval_group,
+                                  waveica_alpha, waveica_cutoff, waveica_k,
                                   waveica_v1_k, waveica_v1_t, waveica_v1_t2, waveica_v1_alpha,
-                                  waveica_v1_eval_group,
                                   combat_mean_only, combat_par_prior,
                                   blank_ratio, low_int_filter, qc_rsd_filter,
                                   save_pre_correction_plots,
                                   force_reconvert = FALSE, drift_hybrid_validate = TRUE,
-                                  n_cores = 1L, seed = 42L,
+                                  n_cores = 1L, seed = 42L, impute_ntree = 100L, impute_maxiter = 10L,
                                   config_file = "", raw_sample_type_rules = NULL) {
   problems <- character(0)
 
@@ -217,7 +216,6 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
   problems <- check_numeric(problems, "MIN_SAMPLE_DETECTION",    min_sample_detection,    min = 0, max = 1)
   problems <- check_numeric(problems, "QC_MIN_INJECTION_RATIO",      qc_min_injection_ratio,      min = 0, max = 1)
   problems <- check_numeric(problems, "SAMPLE_MIN_INJECTION_RATIO",  sample_min_injection_ratio,  min = 0, max = 1)
-  problems <- check_numeric(problems, "SAMPLE_WEAK_INJECTION_RATIO", sample_weak_injection_ratio, min = 0, max = 1)
   problems <- check_numeric(problems, "QC_OUTLIER_MAD_K", qc_outlier_mad_k, min = 0)
   problems <- check_numeric(problems, "QC_OUTLIER_MIN_N", qc_outlier_min_n, min = 1)
   problems <- check_numeric(problems, "RSD_THRESHOLD",           rsd_threshold,           min = 0)
@@ -231,7 +229,7 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
   problems <- check_numeric(problems, "MIN_BATCH_DETECTION",    min_batch_detection,    min = 0)
   problems <- check_numeric(problems, "MIN_BATCH_DETECTION_FRAC", min_batch_detection_frac, min = 0, max = 1)
   problems <- check_numeric(problems, "MIN_BATCH_PASS_FRAC",    min_batch_pass_frac,    min = 0, max = 1)
-  problems <- check_numeric(problems, "BATCH_DETECTION_MAD_K",  batch_detection_mad_k,  min = 0)
+  problems <- check_numeric(problems, "BATCH_MISSING_MAD_K",    batch_missing_mad_k,    min = 0)
   problems <- check_numeric(problems, "MAX_BATCH_REMOVED_FRAC", max_batch_removed_frac, min = 0, max = 1)
   problems <- check_numeric(problems, "MIN_BATCH_SAMPLES",      min_batch_samples,      min = 0)
   problems <- check_numeric(problems, "RUV_K",                  ruv_k,                  min = 1)
@@ -260,12 +258,27 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
   problems <- check_numeric_list(problems, "WAVEICA_ALPHA",  waveica_alpha,  min = 0, max = 1)
   problems <- check_numeric_list(problems, "WAVEICA_CUTOFF", waveica_cutoff, min = 0, max = 1)
   problems <- check_waveica_k_list(problems, "WAVEICA_K", waveica_k, min = 1)
-  problems <- check_one_of(problems, "WAVEICA_EVAL_GROUP", waveica_eval_group, c("ltQC", "QC"))
   problems <- check_waveica_k_list(problems, "WAVEICA_V1_K",     waveica_v1_k,     min = 1)
   problems <- check_numeric_list(problems, "WAVEICA_V1_T",       waveica_v1_t,     min = 0, max = 1)
   problems <- check_numeric(problems, "WAVEICA_V1_T2",           waveica_v1_t2,    min = 0, max = 1)
   problems <- check_numeric_list(problems, "WAVEICA_V1_ALPHA",   waveica_v1_alpha, min = 0, max = 1)
-  problems <- check_one_of(problems, "WAVEICA_V1_EVAL_GROUP", waveica_v1_eval_group, c("ltQC", "QC"))
+
+  # combat and limma run through HarmonizR (see harmonize_batches()).
+  batch_used <- vapply(strsplit(correction_methods, ":"), function(x) x[length(x)], "")
+  if (any(batch_used %in% c("combat", "limma")) && !requireNamespace("HarmonizR", quietly = TRUE))
+    problems <- c(problems, "batch=combat/limma need the HarmonizR package (Bioconductor), which is not installed")
+
+  # QC_REFERENCE = ltQC: sQC pools are made per batch, so sQC can't be the
+  # study-wide reference anywhere.
+  problems <- check_one_of(problems, "QC_REFERENCE", qc_reference, c("QC", "ltQC"))
+  if (identical(qc_reference, "ltQC")) {
+    batch_methods <- vapply(strsplit(correction_methods, ":"), function(x) x[length(x)], "")
+    anchored <- intersect(batch_methods, c("pmp_qcrsc", "batchcorr"))
+    if (length(anchored) > 0)
+      message("WARNING: ", paste(anchored, collapse = ", "), " align batches on sQC. With QC_REFERENCE=ltQC ",
+              "(pools made per batch) that only equalises batch means, like combat -- it is not anchored ",
+              "to a common reference.")
+  }
   problems <- check_tri_logical(problems, "COMBAT_MEAN_ONLY", combat_mean_only)
   problems <- check_tri_logical(problems, "COMBAT_PAR_PRIOR", combat_par_prior)
 
@@ -283,6 +296,8 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
   # Runtime
   problems <- check_numeric(problems, "N_CORES", n_cores, min = 1)
   problems <- check_numeric(problems, "SEED",    seed)
+  problems <- check_numeric(problems, "IMPUTE_NTREE",   impute_ntree,   min = 1)
+  problems <- check_numeric(problems, "IMPUTE_MAXITER", impute_maxiter, min = 1)
 
   if (length(problems) > 0) {
     stop("Preflight checks failed (", length(problems), "):\n  - ",

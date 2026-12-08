@@ -118,9 +118,9 @@ ltqc_used_in_selection <- function(spec, params, cd) {
   grid_size <- function(...) prod(vapply(list(...), length, integer(1)))
   batch_uses <- switch(spec$batch,
     combat     = identical(params$combat_mean_only, "auto") || identical(params$combat_par_prior, "auto"),
-    waveica    = tolower(params$waveica_eval_group) == "ltqc" &&
+    waveica    = identical(params$qc_reference, "ltQC") &&
                    grid_size(params$waveica_alpha, params$waveica_cutoff, params$waveica_k) > 1,
-    waveica_v1 = tolower(params$waveica_v1_eval_group) == "ltqc" &&
+    waveica_v1 = identical(params$qc_reference, "ltQC") &&
                    grid_size(params$waveica_v1_alpha, params$waveica_v1_t, params$waveica_v1_k) > 1,
     FALSE)
 

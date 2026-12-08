@@ -64,17 +64,16 @@ g <- batch_drop_gain(cbind(B1 = c(TRUE, TRUE, FALSE), B2 = c(TRUE, TRUE, FALSE),
 check("batch_drop_gain finds batches that only help together",
       identical(g$features_regained, c(0L, 2L)) && g$features_kept[2] == 3L)
 
-# Batch rules: B6 detects 30% vs ~80% elsewhere, B2 lost 20 of 32 injections,
-# B5 has only 5 samples.
+# Batch rules: B6 misses 70% of values vs ~20% elsewhere, B2 lost 20 of 32
+# injections, B5 has only 5 samples.
 nb    <- c(B1 = 12, B2 = 12, B3 = 12, B4 = 12, B5 = 5, B6 = 12)
 batch <- rep(names(nb), nb)
-se    <- make_se(matrix(1, 10, length(batch)), rep("Sample", length(batch)), batch)
-det   <- sapply(c(B1 = 8, B2 = 7, B3 = 8, B4 = 9, B5 = 8, B6 = 3)[batch], function(n) seq_len(10) <= n)
-colnames(det) <- colnames(se)
-bt <- batch_qc_table(se, det, c(B2 = 20L, B3 = 2L))
-check("batch rules flag low detection (B6), too many removed (B2), too few samples (B5)",
+present <- sapply(c(B1 = 8, B2 = 7, B3 = 8, B4 = 9, B5 = 8, B6 = 3)[batch], function(n) seq_len(10) <= n)
+se    <- make_se(ifelse(present, 1, NA), rep("Sample", length(batch)), batch)
+bt <- batch_qc_table(se, c(B2 = 20L, B3 = 2L), max_removed_frac = 0.5)
+check("batch rules flag high missingness (B6), too many removed (B2, when switched on), too few samples (B5)",
       identical(bt$Batch[!is.na(bt$flag_reason)], c("B2", "B5", "B6")))
-bt <- batch_qc_table(se, det, c(B2 = 20L, B3 = 2L), mad_k = 0, max_removed_frac = 1, min_samples = 0)
+bt <- batch_qc_table(se, c(B2 = 20L, B3 = 2L), mad_k = 0, max_removed_frac = 1, min_samples = 0)
 check("batch rules: each rule can be switched off", all(is.na(bt$flag_reason)))
 
 # ── Drift correction ────────────────────────────────────────────────────────
@@ -152,8 +151,8 @@ cd <- data.frame(QC = c(rep("QC", 5), "ltQC", "ltQC", rep("Sample", 3), "ltQC", 
                  Batch = c(rep("A", 10), rep("B", 3)),
                  Injection_order = c(1, 3, 5, 7, 11, 2, 9, 4, 6, 8, 1, 2, 3))
 pp <- c(p, list(combat_mean_only = "auto", combat_par_prior = "true", auto_min_qc_per_batch = 4,
-                auto_min_ltqc_validate = 2, waveica_eval_group = "ltQC", waveica_alpha = 0.05,
-                waveica_cutoff = c(0.1, 0.2), waveica_k = NA, waveica_v1_eval_group = "ltQC",
+                auto_min_ltqc_validate = 2, qc_reference = "ltQC", waveica_alpha = 0.05,
+                waveica_cutoff = c(0.1, 0.2), waveica_k = NA,
                 waveica_v1_alpha = 0, waveica_v1_t = 0.05, waveica_v1_k = 20))
 spec <- function(x) parse_correction_method_spec(x)
 check("ltQC flag: combat with auto params",  ltqc_used_in_selection(spec("none:none:combat"), pp, cd))
@@ -161,7 +160,9 @@ check("ltQC flag: combat with fixed params", !ltqc_used_in_selection(spec("none:
                                                   modifyList(pp, list(combat_mean_only = "true")), cd))
 check("ltQC flag: loess:qc never uses ltQC", !ltqc_used_in_selection(spec("loess:qc:none"), pp, cd))
 check("ltQC flag: hybrid with a QC-poor batch", ltqc_used_in_selection(spec("loess:hybrid:none"), pp, cd))
-check("ltQC flag: waveica search on ltQC",      ltqc_used_in_selection(spec("none:none:waveica"), pp, cd))
+check("ltQC flag: waveica search scores on QC_REFERENCE",
+      ltqc_used_in_selection(spec("none:none:waveica"), pp, cd) &&
+      !ltqc_used_in_selection(spec("none:none:waveica"), modifyList(pp, list(qc_reference = "QC")), cd))
 
 # ── Metrics ─────────────────────────────────────────────────────────────────
 ref <- assay(se, 1)[, type == "Sample"]; colnames(ref) <- colData(se)$Sample_ID[type == "Sample"]
@@ -227,6 +228,49 @@ check("XCMS run order: a study-wide injection_order wins over batch names; a per
       identical(suppressMessages(sheet_run_order(c("B10", "B10", "B2"), c(1, 2, 5))), c(1, 2, 5)) &&
       identical(suppressMessages(sheet_run_order(c("B10", "B10", "B2"), c(1, 2, 1))), c(2L, 3L, 1L)))
 
+# ── QC_REFERENCE = ltQC ─────────────────────────────────────────────────────
+# Two batches whose sQC pools sit at different levels (made per batch); the
+# ltQC is the same material in both.
+type  <- rep(c("QC", "QC", "ltQC", "Sample", "Sample", "Sample"), 2)
+batch <- rep(c("A", "B"), each = 6)
+se <- make_se(rbind(c(100, 110, 200, 50, 100, 150, 300, 330, 220, 60, 120, 180),
+                    c(10, 11, 20, 5, 10, 15, 10, 12, 21, 6, 12, 18)), type, batch)
+bd <- rowData(add_batch_qc_metrics(se, dratio = TRUE))
+check("per-batch D-ratio compares each batch's sQC with that batch's samples",
+      isTRUE(all.equal(unname(bd$D_ratio_r_A[1]), 0.1)) && isTRUE(all.equal(unname(bd$D_ratio_r_B[1]), 0.25)) &&
+      !"D_ratio_r_A" %in% colnames(rowData(add_batch_qc_metrics(se))))
+pm <- matrix(TRUE, 2, 12); pm[1, 2] <- FALSE   # f1: one of batch A's two sQC was missing before imputation
+bm <- rowData(add_batch_qc_metrics(se, dratio = TRUE, mask = pm))
+check("per-batch metrics ignore values missing before imputation (NA unless >= 2 and >= 50% present)",
+      is.na(bm$RSD_r_A[1]) && is.na(bm$D_ratio_r_A[1]) && !is.na(bm$RSD_r_A[2]) && !is.na(bm$RSD_r_B[1]))
+lq <- rowData(add_ltqc_quality(se))
+check("ltQC RSD per feature; eval_ltqc is its median",
+      isTRUE(all.equal(lq$ltQC_RSD_r[1], mad(c(200, 220)) / 210)) &&
+      isTRUE(all.equal(eval_ltqc(se), median(lq$ltQC_RSD_r))))
+cd <- colData(se)
+cd1 <- cd; cd1$QC[8] <- "Sample"   # batch B left with one sQC: no replicate set
+check("ruv_s replicate sets: one sQC set, or ltQC plus one sQC set per batch",
+      identical(ruv_replicate_groups(cd, "QC"), list(c(1L, 2L, 7L, 8L))) &&
+      identical(ruv_replicate_groups(cd, "ltQC"), list(c(3L, 9L), c(1L, 2L), c(7L, 8L))) &&
+      identical(ruv_replicate_groups(cd1, "ltQC"), list(c(3L, 9L), c(1L, 2L))))
+
+# ── HarmonizR: combat/limma on data with gaps ───────────────────────────────
+if (requireNamespace("HarmonizR", quietly = TRUE) && !is.na(parallel::detectCores())) {
+  set.seed(2)
+  b  <- rep(c("A", "B", "C"), 8)   # batches interleaved on purpose
+  lm <- matrix(rnorm(5 * 24, 15), 5, dimnames = list(paste0("f", 1:5), paste0("s", 1:24))) +
+    rep(c(A = 0, B = 1, C = -1)[b], each = 5)
+  lm[c("f1", "f2"), which(b == "B")[-1]] <- NA   # one value left in batch B
+  lm["f3", c(1, 5)] <- NA                         # scattered gaps
+  hc <- suppressMessages(harmonize_batches(lm, b, "ComBat", 1L, cores = 1))
+  hl <- suppressMessages(harmonize_batches(lm, b, "limma", cores = 1))
+  check("HarmonizR: sample order and gaps kept; a batch with one value is left out for that feature",
+        identical(dimnames(hc), dimnames(lm)) && all(is.na(hc[is.na(lm)])) &&
+        all(is.na(hc["f1", b == "B"])) && sum(!is.na(hc["f1", ])) == 16)
+  check("HarmonizR: ComBat and limma remove the batch shift of a complete feature",
+        diff(range(tapply(hc["f4", ], b, mean))) < 0.3 && diff(range(tapply(hl["f4", ], b, mean))) < 1e-8)
+} else cat("SKIP HarmonizR tests (package not installed or core count unavailable)\n")
+
 # ── IN_SAMPLE_QC rule ───────────────────────────────────────────────────────
 qcf <- tempfile(fileext = ".csv")
 write.csv(data.frame(sample_label = c("q_ok", "q_low", "q_shift", "s_low", "s_weak_shift", "s_weak", "b_shift"),
@@ -234,9 +278,9 @@ write.csv(data.frame(sample_label = c("q_ok", "q_low", "q_shift", "s_low", "s_we
                      shift_flagged = c(FALSE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE)), qcf, row.names = FALSE)
 r <- suppressMessages(sample_qc_rule(qcf, c("q_ok", "q_low", "q_shift", "s_low", "s_weak_shift", "s_weak", "b_shift"),
                                      c("QC", "QC", "ltQC", "Sample", "Sample", "Sample", "Blank"),
-                                     list(qc_min = 0.35, sample_min = 0.2, sample_weak = 0.5)))
-check("IN_SAMPLE_QC rule: strict for QC, lenient for samples, never blanks",
-      identical(!is.na(r), c(FALSE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE)))
+                                     list(qc_min = 0.35, sample_min = 0.2)))
+check("IN_SAMPLE_QC rule: peak-count ratio only (RT-shift flag ignored), stricter for QC, never blanks",
+      identical(!is.na(r), c(FALSE, TRUE, FALSE, TRUE, FALSE, FALSE, FALSE)))
 
 cat(if (n_fail == 0) "\nAll tests passed\n" else sprintf("\n%d test(s) FAILED\n", n_fail))
 quit(status = if (n_fail == 0) 0 else 1)

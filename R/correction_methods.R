@@ -39,9 +39,17 @@ lod2_impute <- function(se) {
 
 # Restore originally-missing positions to NA then RF impute.
 # se and obs_mask must have matching dimensions.
+# Forest size and iteration cap come from IMPUTE_NTREE / IMPUTE_MAXITER (set as
+# options in notame-workflow.r); the fallbacks are missForest's own defaults.
 rf_impute_corrected <- function(se, obs_mask) {
   assay(se, 1, withDimnames = FALSE)[!obs_mask] <- NA
-  impute_rf(se, parallelize = "variables")
+  ntree   <- getOption("notame_workflow.impute_ntree", 100L)
+  maxiter <- getOption("notame_workflow.impute_maxiter", 10L)
+  t0 <- Sys.time()
+  out <- impute_rf(se, parallelize = "variables", ntree = ntree, maxiter = maxiter)
+  message(sprintf("    RF imputation: %.1f min (ntree = %d, maxiter = %d)",
+                  as.numeric(difftime(Sys.time(), t0, units = "mins")), ntree, maxiter))
+  out
 }
 
 # Number of non-positive or non-finite values in an assay, excluding real NA
@@ -99,9 +107,10 @@ clamp_nonpositive <- function(se, context = "") {
 # clamped, log2), i.e. the feature keeps its drift correction but gets no
 # batch correction -- the same thing ComBat does for zero-variance features.
 # Returns list(mat=, n_reverted=, reverted_features=) so the caller can log it
-# (combat_selection.csv, n_values_reverted in the summary).
+# (combat_selection.csv, n_values_reverted in the summary). Missing values (NA)
+# are expected -- ComBat runs on the data with its gaps -- so only NaN/Inf count.
 revert_nonfinite_combat <- function(corrected, log_mat, mean_only, par_prior) {
-  bad <- apply(corrected, 1, function(x) any(!is.finite(x)))
+  bad <- apply(corrected, 1, function(x) any(is.nan(x) | is.infinite(x)))
   n_bad <- sum(bad)
   if (n_bad == 0) return(list(mat = corrected, n_reverted = 0L, reverted_features = ""))
   bad_feats <- rownames(corrected)[bad]
@@ -113,6 +122,48 @@ revert_nonfinite_combat <- function(corrected, log_mat, mean_only, par_prior) {
   corrected[bad, ] <- log_mat[bad, ]
   list(mat = corrected, n_reverted = n_bad, reverted_features = paste(bad_feats, collapse = ";"))
 }
+
+# Between-batch correction with HarmonizR (Voss et al. 2022, Nat Commun 13:3523):
+# ComBat (Johnson et al. 2007) or limma's removeBatchEffect run on the measured
+# values, without imputing first, so no placeholder value shapes a batch's
+# estimated shift. For each feature, a batch with fewer than 2 values (1 for
+# ComBat's mean-only modes) is left out of that feature's correction and its
+# values come back missing (imputed afterwards with the other gaps); a feature
+# with enough values in only one batch comes back unchanged. HarmonizR's own
+# defaults are used, apart from not writing an output file. It needs samples
+# grouped by batch, so columns are sorted by batch for the call and put back
+# afterwards. Input and output are log2, features x samples.
+# combat_mode: 1 = parametric, 2 = parametric mean-only, 3 = non-parametric,
+# 4 = non-parametric mean-only (HarmonizR's ComBat_mode).
+harmonize_batches <- function(log_mat, batch, algorithm = "ComBat", combat_mode = 1L, cores = 1L) {
+  suppressPackageStartupMessages(library(HarmonizR))  # attached so the Settings sheet lists its version
+  batch  <- as.character(batch)
+  levs   <- unique(batch)
+  o      <- order(match(batch, levs))
+  des    <- data.frame(ID = colnames(log_mat)[o], sample = seq_along(o), batch = match(batch[o], levs))
+  res <- suppressMessages(HarmonizR::harmonizR(as.data.frame(log_mat[, o, drop = FALSE]), des,
+                                               algorithm = algorithm, ComBat_mode = combat_mode,
+                                               output_file = FALSE, verbosity = 0, cores = as.numeric(cores)))
+  res <- as.matrix(res)
+  out <- log_mat
+  out[] <- NA_real_
+  out[rownames(res), colnames(res)] <- res
+  dropped <- setdiff(rownames(log_mat), rownames(res))
+  out[dropped, ] <- log_mat[dropped, ]
+  # With MIN_BATCH_DETECTION >= 2 every feature has enough values in every
+  # batch and both counts are 0. Below that, HarmonizR leaves values out, and a
+  # feature whose pattern of usable batches no other feature shares comes back
+  # uncorrected (ComBat needs more than one feature per sub-matrix).
+  n_blank <- sum(!is.na(log_mat) & is.na(out))
+  n_uncorrected <- sum(rowSums(abs(out - log_mat) > 1e-12, na.rm = TRUE) == 0)
+  if (n_blank > 0 || n_uncorrected > 0)
+    message(sprintf("    HarmonizR: %d value(s) left out (too few values in their batch; imputed afterwards), %d feature(s) left uncorrected -- MIN_BATCH_DETECTION >= 2 avoids both",
+                    n_blank, n_uncorrected))
+  out
+}
+
+combat_mode_number <- function(mean_only, par_prior)
+  if (par_prior) (if (mean_only) 2L else 1L) else (if (mean_only) 4L else 3L)
 
 # ComBat wrapper where mean.only/par.prior are each either a fixed logical or
 # the string "auto". When "auto", tries both TRUE and FALSE for that
@@ -126,8 +177,9 @@ revert_nonfinite_combat <- function(corrected, log_mat, mean_only, par_prior) {
 # for drift_method="auto", so up to 4 extra ComBat fits here costs little.
 #
 # `combined` must already be log2-transformed (assay(combined,1) on log2
-# scale, as at every call site below). Returns the corrected log2-scale
-# matrix -- callers keep doing their own 2^... back-transform afterward.
+# scale, as at every call site below) and keeps its missing values: ComBat runs
+# through HarmonizR (harmonize_batches() above). Returns the corrected
+# log2-scale matrix -- callers keep doing their own 2^... back-transform afterward.
 #
 # The returned matrix carries a "batch_log" attribute: one row per
 # (mean_only, par_prior) candidate tried, with status ("ok" / "fit_failed" /
@@ -137,8 +189,10 @@ revert_nonfinite_combat <- function(corrected, log_mat, mean_only, par_prior) {
 #
 # Note: "auto" uses ltQC to choose, so this recipe's ltQC metrics are flagged
 # ltqc_used_in_selection in method_comparison.csv.
-combat_correct <- function(combined, mean_only = "auto", par_prior = "auto", obs_mask = NULL) {
+combat_correct <- function(combined, mean_only = "auto", par_prior = "auto", obs_mask = NULL, cores = 1L) {
   suppressPackageStartupMessages(library(sva))
+  run_combat <- function(mo, pp)
+    harmonize_batches(log_mat, batch, "ComBat", combat_mode_number(mo, pp), cores)
   # as.character() first: colData's Batch column can be a factor carrying
   # stale levels for batches that have since lost every one of their
   # samples (MIN_SAMPLE_DETECTION/MIN_QC_SAMPLE_DETECTION/outlier removal/
@@ -163,7 +217,7 @@ combat_correct <- function(combined, mean_only = "auto", par_prior = "auto", obs
 
   if (length(mo_grid) == 1 && length(pp_grid) == 1) {
     message("  ComBat parameters: mean.only=", mo_grid, ", par.prior=", pp_grid)
-    fixed_result <- ComBat(dat = log_mat, batch = batch, mean.only = mo_grid, par.prior = pp_grid)
+    fixed_result <- run_combat(mo_grid, pp_grid)
     rev <- revert_nonfinite_combat(fixed_result, log_mat, mo_grid, pp_grid)
     return(attach_log(rev$mat, log_row(mo_grid, pp_grid, "ok", selected = TRUE,
                                         n_reverted = rev$n_reverted,
@@ -183,7 +237,7 @@ combat_correct <- function(combined, mean_only = "auto", par_prior = "auto", obs
     mo <- grid$mean_only[i]
     pp <- grid$par_prior[i]
     corrected <- tryCatch(
-      ComBat(dat = log_mat, batch = batch, mean.only = mo, par.prior = pp),
+      run_combat(mo, pp),
       error = function(e) {
         message("    mean.only=", mo, ", par.prior=", pp, ": ComBat failed (",
                 conditionMessage(e), ")")
@@ -217,7 +271,7 @@ combat_correct <- function(combined, mean_only = "auto", par_prior = "auto", obs
   if (is.null(best_mat)) {
     message("  No candidate's ltQC/Sample D-ratio could be computed (insufficient ltQC) — ",
             "defaulting to mean.only=TRUE, par.prior=TRUE")
-    fallback <- ComBat(dat = log_mat, batch = batch, mean.only = TRUE, par.prior = TRUE)
+    fallback <- run_combat(TRUE, TRUE)
     rev <- revert_nonfinite_combat(fallback, log_mat, TRUE, TRUE)
     log_rows[[length(log_rows) + 1]] <- log_row(TRUE, TRUE, "no_ltqc_fallback", selected = TRUE,
                                                  n_reverted = rev$n_reverted,
@@ -309,13 +363,10 @@ sva_correct <- function(combined, n_sv = NULL) {
 # correct_loess_limma()/correct_loess_samples_limma() used, for symmetry with
 # combat_correct()/sva_correct() so limma fits the same "log2"-kind batch-method
 # contract in BATCH_METHOD_REGISTRY below.
-limma_correct <- function(combined) {
-  suppressPackageStartupMessages(library(limma))
-  # See combat_correct() in this file for why as.character() comes first --
-  # this is the same stale-empty-level bug, surfacing here as limma's
-  # "Coefficients not estimable" for the batch(es) that lost all their
-  # samples.
-  removeBatchEffect(x = assay(combined, 1), batch = factor(as.character(colData(combined)$Batch)))
+# Runs through HarmonizR on the data with its gaps, like combat_correct().
+limma_correct <- function(combined, cores = 1L) {
+  # as.character(): see combat_correct() for the stale-empty-level bug.
+  harmonize_batches(assay(combined, 1), as.character(colData(combined)$Batch), "limma", cores = cores)
 }
 
 # Registry of batch-correction methods (see R/method_spec.R for the full
@@ -324,7 +375,10 @@ limma_correct <- function(combined) {
 #   "log2"     -- clamp -> log2 -> fn(combined, params) -> 2^ back-transform.
 #                 fn must return a corrected log2-scale matrix. Requires a
 #                 complete (LoD/2-imputed) input matrix, which run_correction()
-#                 provides. Used by combat/sva/limma.
+#                 provides. Used by sva.
+#   "log2_gaps" -- as "log2", but the matrix keeps its missing values (no
+#                 LoD/2 placeholders): combat and limma run through HarmonizR,
+#                 which fits each feature on the values measured.
 #   "complete" -- fn(combined, params) receives an already LoD/2-imputed SE and
 #                 returns a corrected SE; fn manages its own scale handling
 #                 internally (run_cordbat() already does its own clamp/log2/2^
@@ -345,26 +399,42 @@ limma_correct <- function(combined) {
 #                 ATOMIC_BATCH_METHODS) forces drift_method="none" whenever
 #                 one of these is selected, since running a separate drift
 #                 step first would either be wasted work or actively wrong.
+# RUV-S replicate sets: each set must be repeat injections of one material.
+# QC_REFERENCE = "QC": every sQC comes from one pool, so they form one set.
+# QC_REFERENCE = "ltQC": sQC pools are made per batch, so sQCs are replicates
+# only within a batch (one set per batch); the ltQC, the one material shared
+# by all batches, is the set that carries the between-batch effect.
+ruv_replicate_groups <- function(cd, qc_reference = "QC") {
+  qc <- which(cd$QC == "QC")
+  groups <- if (identical(qc_reference, "ltQC"))
+    c(list(which(cd$QC == "ltQC")), split(qc, as.character(cd$Batch[qc])))
+  else list(qc)
+  groups <- unname(groups[lengths(groups) >= 2])
+  if (length(groups) == 0) stop("ruv_s needs at least 2 replicate injections (QC, or ltQC with QC_REFERENCE=ltQC)")
+  groups
+}
+
 BATCH_METHOD_REGISTRY <- list(
   none = list(kind = "none"),
-  combat = list(kind = "log2", fn = function(se, p)
-    combat_correct(se, mean_only = p$combat_mean_only, par_prior = p$combat_par_prior, obs_mask = p$obs_mask)),
+  combat = list(kind = "log2_gaps", fn = function(se, p)
+    combat_correct(se, mean_only = p$combat_mean_only, par_prior = p$combat_par_prior, obs_mask = p$obs_mask,
+                   cores = p$n_cores)),
   sva = list(kind = "log2", fn = function(se, p)
     sva_correct(se, n_sv = p$sva_n_sv)),
-  limma = list(kind = "log2", fn = function(se, p) limma_correct(se)),
+  limma = list(kind = "log2_gaps", fn = function(se, p) limma_correct(se, cores = p$n_cores)),
   feature_median = list(kind = "sparse", fn = function(se, p) batch_feature_median_correct(se)),
   global_median  = list(kind = "sparse", fn = function(se, p) batch_global_median_correct(se)),
   ruv_s = list(kind = "complete", fn = function(se, p)
-    ruvs_qc(se, replicates = list(which(colData(se)$QC == "QC")), k = p$ruv_k)),
+    ruvs_qc(se, replicates = ruv_replicate_groups(colData(se), p$qc_reference), k = p$ruv_k)),
   cordbat = list(kind = "complete", fn = function(se, p) run_cordbat(se, p$cordbat_ref_batch)),
   batchcorr  = list(kind = "atomic", fn = function(data, p) correct_batchcorr(data)),
   waveica    = list(kind = "atomic", fn = function(data, p)
     correct_waveica(data, alpha = p$waveica_alpha, cutoff = p$waveica_cutoff,
-                     K = p$waveica_k, wf = p$waveica_wf, eval_group = p$waveica_eval_group)),
+                     K = p$waveica_k, wf = p$waveica_wf, eval_group = p$qc_reference)),
   waveica_v1 = list(kind = "complete", fn = function(se, p)
     run_waveica_v1(se, wf = p$waveica_v1_wf, alpha_grid = p$waveica_v1_alpha,
                     t_grid = p$waveica_v1_t, k_grid = p$waveica_v1_k, t2 = p$waveica_v1_t2,
-                    eval_group = p$waveica_v1_eval_group, obs_mask = p$obs_mask)),
+                    eval_group = p$qc_reference, obs_mask = p$obs_mask)),
   pmp_qcrsc = list(kind = "atomic", fn = function(data, p)
     correct_pmp_qcrsc(data, min_qc = max(4L, p$min_qc_per_batch, p$min_qc_nonlinear))),
   serrf     = list(kind = "atomic", fn = function(data, p) correct_serrf(data, num = p$serrf_num_eff, n_cores = p$n_cores))
@@ -443,7 +513,7 @@ run_correction <- function(data, drift_method = "none", basis = "none",
 
   if (n_batches < 2) {
     message("==> Batch correction skipped (only one batch detected)")
-  } else if (entry$kind == "log2") {
+  } else if (entry$kind %in% c("log2", "log2_gaps")) {
     combined <- clamp_nonpositive(combined, "before log2")
     message("==> Log2 transformation")
     assay(combined, 1, withDimnames = FALSE) <- log2(assay(combined, 1))
@@ -455,6 +525,9 @@ run_correction <- function(data, drift_method = "none", basis = "none",
     assay(combined, 1, withDimnames = FALSE) <- corrected_mat
     message("==> Back-transforming to raw scale")
     assay(combined, 1, withDimnames = FALSE) <- 2^assay(combined, 1)
+    # Values HarmonizR left out (too few in their batch) are imputed below with
+    # the other gaps, and from here on count as missing in the QC metrics.
+    if (entry$kind == "log2_gaps") obs_mask <- obs_mask & !is.na(assay(combined, 1))
   } else {
     message("==> Between-batch correction (", batch_method, ")")
     combined <- entry$fn(combined, params)
@@ -891,8 +964,8 @@ run_waveica_once <- function(data, alpha, cutoff, k, wf) {
 # injection order -- so evaluating it against either afterward is a genuine
 # held-out check regardless of which one is chosen (unlike a QC-anchored
 # drift method, where evaluating against QC would be circular). eval_group
-# ("ltQC" or "QC") picks which one; ltQC is the pipeline-wide default, QC is
-# there for when it has more samples to draw on.
+# is QC_REFERENCE: the study-wide reference, since the score compares
+# injections across batches (sQC only when one pool serves the whole study).
 #
 # Three metrics are computed per candidate:
 #   - eval_group/Sample D-ratio -- primary, selects the winner among

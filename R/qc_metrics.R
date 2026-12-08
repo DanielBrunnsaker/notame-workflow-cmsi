@@ -225,47 +225,51 @@ batch_drop_gain <- function(fail, pass_frac = 1, max_steps = 10) {
 # Batch rules, run after the sample-level removals and before the
 # detection-based feature filters, so a bad batch is gone before it can
 # remove features. A batch is flagged when:
-#   1. its median per-injection detection rate is more than mad_k MADs below
-#      the median across batches (one-sided; R's mad() is SD-scaled, so k
-#      reads like a z-score -- 2.5 per Leys et al. 2013). Skipped with fewer
-#      than min_batches batches or a zero MAD;
-#   2. more than max_removed_frac of its injections were removed by the
-#      sample checks (IN_SAMPLE_QC, detection rate, QC outliers);
+#   1. its median missingness per biological sample (share of features with
+#      no value at all; gap-filled values count as present) is more than
+#      mad_k MADs above the median across batches (one-sided; R's mad() is
+#      SD-scaled, so k reads like a z-score -- 2.5 per Leys et al. 2013).
+#      Missing values in the final table are the usual data-quality measure
+#      (as in the 80% rule); biological samples only, because batches differ
+#      in how many pooled QCs they have and QCs have fewer missing values.
+#      Skipped with fewer than min_batches batches or a zero MAD;
+#   2. more than max_removed_frac of its injections were excluded or removed
+#      (sheet exclusions, IN_SAMPLE_QC, detection rate, QC outliers);
 #   3. fewer than min_samples biological samples remain.
 # mad_k = 0, max_removed_frac = 1 and min_samples = 0 switch a rule off.
-# `det` = detected matrix (features x injections) of `se`; `n_removed` =
-# named vector, injections removed per batch. Returns one row per batch with
-# the metrics and `flag_reason` (NA = passes); the across-batch median and
-# MAD are attributes.
-batch_qc_table <- function(se, det, n_removed, mad_k = 2.5, max_removed_frac = 0.5,
+# `n_removed` = named vector, injections removed per batch. Returns one row
+# per batch with the metrics and `flag_reason` (NA = passes); the
+# across-batch median and MAD are attributes.
+batch_qc_table <- function(se, n_removed, mad_k = 2.5, max_removed_frac = 1,
                            min_samples = 10, min_batches = 5) {
   cd    <- as.data.frame(colData(se))
   batch <- as.character(cd$Batch)
   inj   <- cd$QC %in% c("Sample", "QC", "ltQC")
   n_removed <- n_removed[n_removed > 0]
   batches   <- union(unique(batch[inj]), names(n_removed))
-  rate      <- colMeans(det)
+  missing   <- colMeans(is.na(assay(se, 1)))
+  is_sample <- cd$QC == "Sample"
   count_in  <- function(keep) vapply(batches, function(b) sum(keep & batch == b), integer(1), USE.NAMES = FALSE)
 
   out <- data.frame(Batch = batches, n_injections = count_in(inj), n_samples = count_in(cd$QC == "Sample"),
                     stringsAsFactors = FALSE)
   out$n_removed <- as.integer(ifelse(batches %in% names(n_removed), n_removed[batches], 0L))
   out$removed_frac <- round(out$n_removed / (out$n_injections + out$n_removed), 3)
-  out$median_detection_pct <- vapply(batches, function(b) {
-    i <- inj & batch == b
-    if (any(i)) round(100 * median(rate[i]), 1) else NA_real_
+  out$median_missing_pct <- vapply(batches, function(b) {
+    i <- is_sample & batch == b
+    if (any(i)) round(100 * median(missing[i]), 1) else NA_real_
   }, numeric(1), USE.NAMES = FALSE)
 
-  x   <- out$median_detection_pct
+  x   <- out$median_missing_pct
   med <- median(x, na.rm = TRUE)
   s   <- mad(x, na.rm = TRUE)
   usable <- sum(!is.na(x)) >= min_batches && is.finite(s) && s > 0
-  out$detection_mads_below <- if (usable) round((med - x) / s, 2) else NA_real_
+  out$missing_mads_above <- if (usable) round((x - med) / s, 2) else NA_real_
 
   flag <- function(on, cond, txt) if (on) ifelse(!is.na(cond) & cond, txt, NA_character_) else rep(NA_character_, nrow(out))
-  r1 <- flag(mad_k > 0 && usable, out$detection_mads_below > mad_k,
-             sprintf("median detection %.1f%% is %.1f MADs below the across-batch median (%.1f%%)",
-                     x, out$detection_mads_below, med))
+  r1 <- flag(mad_k > 0 && usable, out$missing_mads_above > mad_k,
+             sprintf("median missingness %.1f%% is %.1f MADs above the across-batch median (%.1f%%)",
+                     x, out$missing_mads_above, med))
   r2 <- flag(max_removed_frac < 1, out$removed_frac > max_removed_frac,
              sprintf("%d of %d injections excluded or removed", out$n_removed, out$n_injections + out$n_removed))
   r3 <- flag(min_samples > 0, out$n_samples < min_samples,
@@ -273,9 +277,9 @@ batch_qc_table <- function(se, det, n_removed, mad_k = 2.5, max_removed_frac = 0
   out$flag_reason <- apply(cbind(r1, r2, r3), 1, function(r)
     if (all(is.na(r))) NA_character_ else paste(r[!is.na(r)], collapse = "; "))
 
-  attr(out, "detection_median") <- med
-  attr(out, "detection_mad")    <- s
-  attr(out, "detection_usable") <- usable
+  attr(out, "missing_median") <- med
+  attr(out, "missing_mad")    <- s
+  attr(out, "missing_usable") <- usable
   out
 }
 
@@ -396,25 +400,28 @@ report_batch_summary <- function(se, file = NULL, detected = NULL) {
 # QC evaluation utilities
 # ─────────────────────────────────────────────────────────────────────────────
 
-# Compute robust RSD (MAD / median) of ltQC samples per feature.
+# Robust RSD (MAD / median) of the ltQC samples, one value per feature.
 # min_det_frac: minimum fraction of ltQC samples that must be non-NA (pre-imputation
-# proxy — features below this are excluded to avoid imputed-value artefacts).
-# Returns median ltQC RSD across all features passing the detection filter, or NA.
-eval_ltqc <- function(se, min_det_frac = 0.5, mask = NULL) {
+# proxy — features below this get NA, to avoid imputed-value artefacts).
+ltqc_rsd_per_feature <- function(se, min_det_frac = 0.5, mask = NULL) {
   ltqc_idx <- which(colData(se)$QC == "ltQC")
-  if (length(ltqc_idx) < 2) return(NA_real_)
+  if (length(ltqc_idx) < 2) return(rep(NA_real_, nrow(se)))
   mat      <- assay(se, 1)[, ltqc_idx, drop = FALSE]
   has_mask <- !is.null(mask)
   if (has_mask) obs <- mask[, ltqc_idx, drop = FALSE]
-  rsd_per_feature <- sapply(seq_len(nrow(mat)), function(i) {
+  vapply(seq_len(nrow(mat)), function(i) {
     x  <- mat[i, ]
     ok <- if (has_mask) obs[i, ] else !is.na(x)
     if (mean(ok) < min_det_frac || sum(ok) < 2) return(NA_real_)
     med <- median(x[ok])
     if (med <= 0) return(NA_real_)
     mad(x[ok]) / med
-  })
-  median(rsd_per_feature, na.rm = TRUE)
+  }, numeric(1))
+}
+
+# Median ltQC RSD across all features passing the detection filter, or NA.
+eval_ltqc <- function(se, min_det_frac = 0.5, mask = NULL) {
+  median(ltqc_rsd_per_feature(se, min_det_frac, mask), na.rm = TRUE)
 }
 
 
@@ -428,14 +435,15 @@ eval_ltqc <- function(se, min_det_frac = 0.5, mask = NULL) {
 # min_det_frac: minimum fraction of originally-detected values required in BOTH
 # the reference group and sample group to include a feature (uses
 # pre-imputation mask when available to avoid artefacts from imputed values).
-# Returns median across all features passing the detection filter, or NA.
-eval_ltqc_dratio <- function(se, min_det_frac = 0.5, mask = NULL, reference_group = "ltQC") {
+# ref_dratio_per_feature() gives one value per feature (NA where it can't be
+# computed); eval_ltqc_dratio() the median across features.
+ref_dratio_per_feature <- function(se, min_det_frac = 0.5, mask = NULL, reference_group = "ltQC") {
   ref_idx    <- which(colData(se)$QC == reference_group)
   sample_idx <- which(colData(se)$QC == "Sample")
-  if (length(ref_idx) < 2 || length(sample_idx) < 2) return(NA_real_)
+  if (length(ref_idx) < 2 || length(sample_idx) < 2) return(rep(NA_real_, nrow(se)))
   mat      <- assay(se, 1)
   has_mask <- !is.null(mask)
-  dratio_per_feature <- sapply(seq_len(nrow(mat)), function(i) {
+  vapply(seq_len(nrow(mat)), function(i) {
     lt <- mat[i, ref_idx]
     sm <- mat[i, sample_idx]
     # `mask`, when supplied, reflects detection status BEFORE this
@@ -452,8 +460,21 @@ eval_ltqc_dratio <- function(se, min_det_frac = 0.5, mask = NULL, reference_grou
     denom <- mad(sm[ok_sm])
     if (is.na(denom) || denom == 0) return(NA_real_)
     mad(lt[ok_lt]) / denom
-  })
-  median(dratio_per_feature, na.rm = TRUE)
+  }, numeric(1))
+}
+
+eval_ltqc_dratio <- function(se, min_det_frac = 0.5, mask = NULL, reference_group = "ltQC") {
+  median(ref_dratio_per_feature(se, min_det_frac, mask, reference_group), na.rm = TRUE)
+}
+
+# QC_REFERENCE = ltQC: per-feature ltQC RSD and ltQC D-ratio (MAD(ltQC) /
+# MAD(Sample)), the study-wide precision measures when sQC pools are made per
+# batch. Same rules as the ltQC metrics in method_comparison.csv (observed
+# values only, >= 50% observed); NA where they can't be computed.
+add_ltqc_quality <- function(se, mask = NULL) {
+  rowData(se)$ltQC_RSD_r     <- ltqc_rsd_per_feature(se, mask = mask)
+  rowData(se)$ltQC_D_ratio_r <- ref_dratio_per_feature(se, mask = mask)
+  se
 }
 
 # PCA scores used by every PCA-based check here (eval_dist_ratio(),
@@ -1003,25 +1024,50 @@ save_correction_summary <- function(se, method, interdir, obs_mask = NULL, raw_r
 }
 
 
+# notame's assess_quality() (RSD, RSD_r, D_ratio, D_ratio_r) on values present
+# before imputation: cells missing then are set to NA for the calculation, and
+# the imputed matrix is put back afterwards. notame's own workflow computes
+# these before imputation, as the uncorrected baseline here does.
+assess_quality_observed <- function(se, mask = NULL) {
+  if (is.null(mask)) return(assess_quality(se))
+  full <- assay(se, 1)
+  assay(se, 1, withDimnames = FALSE)[!mask] <- NA
+  se <- assess_quality(se)
+  assay(se, 1, withDimnames = FALSE) <- full
+  se
+}
+
 # Add per-batch QC RSD columns to rowData.
 # Computes robust RSD (MAD / median) of QC samples within each batch and
-# appends columns named RSD_r_B{batch} to rowData(se).
-add_batch_qc_metrics <- function(se) {
+# appends columns named RSD_r_B{batch} to rowData(se). With dratio = TRUE
+# (QC_REFERENCE = ltQC) also D_ratio_r_B{batch}: MAD(QC) / MAD(Sample) within
+# the batch, so the sQC pool is only compared with the samples it was made from.
+# Only values present before imputation count (`mask`); a feature gets NA in a
+# batch unless >= 2 and >= min_det_frac of the batch's QC (and, for the
+# D-ratio, Sample) values are present -- the same rule as the ltQC metrics.
+add_batch_qc_metrics <- function(se, dratio = FALSE, mask = NULL, min_det_frac = 0.5) {
   batches <- sort(unique(colData(se)$Batch))
   mat     <- assay(se, 1)
+  if (!is.null(mask)) mat[!mask] <- NA
+  row_stat <- function(m, f) apply(m, 1, function(x) {
+    ok <- !is.na(x)
+    if (sum(ok) < 2 || mean(ok) < min_det_frac) NA_real_ else f(x[ok])
+  })
 
   for (b in batches) {
-    idx <- which(colData(se)$Batch == b & colData(se)$QC == "QC")
-    col <- paste0("RSD_r_", gsub("[^A-Za-z0-9]", "_", as.character(b)))
+    in_b <- colData(se)$Batch == b
+    idx  <- which(in_b & colData(se)$QC == "QC")
+    tag  <- gsub("[^A-Za-z0-9]", "_", as.character(b))
 
-    if (length(idx) < 2) {
-      rowData(se)[[col]] <- NA_real_
-    } else {
-      rowData(se)[[col]] <- apply(mat[, idx, drop = FALSE], 1, function(x) {
-        ok <- !is.na(x)
-        if (sum(ok) < 2) return(NA_real_)
-        mad(x[ok]) / median(x[ok])
-      })
+    rowData(se)[[paste0("RSD_r_", tag)]] <- if (length(idx) < 2) NA_real_ else
+      row_stat(mat[, idx, drop = FALSE], function(x) mad(x) / median(x))
+
+    if (dratio) {
+      s_idx <- which(in_b & colData(se)$QC == "Sample")
+      rowData(se)[[paste0("D_ratio_r_", tag)]] <- if (length(idx) < 2 || length(s_idx) < 2) NA_real_ else {
+        s_mad <- row_stat(mat[, s_idx, drop = FALSE], mad)
+        ifelse(!is.na(s_mad) & s_mad > 0, row_stat(mat[, idx, drop = FALSE], mad) / s_mad, NA_real_)
+      }
     }
   }
 
