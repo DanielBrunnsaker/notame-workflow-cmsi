@@ -103,7 +103,8 @@ Batch rules (after sample removal, before feature filters; see batch_qc.csv)
                           more than k MADs below the across-batch median
                           (0 = off)                                        [2.5]
   MAX_BATCH_REMOVED_FRAC  Flag a batch that lost more than this fraction of
-                          its injections to sample removal (1 = off)       [0.5]
+                          its injections, counting sheet exclusions,
+                          IN_SAMPLE_QC and sample removal (1 = off)        [0.5]
   MIN_BATCH_SAMPLES       Flag a batch with fewer biological samples left
                           (0 = off)                                        [10]
   BATCH_QC_REMOVE         TRUE = remove flagged batches, FALSE = flag only [TRUE]
@@ -113,9 +114,9 @@ Feature filters (before correction)
   LOW_INT_FILTER_FRAC     Remove if pN intensity < frac x mean pN          [0.10]
   LOW_INT_FILTER          Absolute cutoff instead of the fraction          [off]
   LOW_INT_PERCENTILE      The N in pN                                      [0.8]
-  QC_DETECTION_LIMIT      Min detection rate in QC                         [0.60]
+  QC_DETECTION_LIMIT      Min detection rate in QC                         [0.70]
   SAMPLE_DETECTION_LIMIT  Min detection rate in biological samples         [0.20]
-  MIN_BATCH_DETECTION     Min detections in every batch (0 = off)          [1]
+  MIN_BATCH_DETECTION     Min non-missing values in every batch (0 = off)  [1]
   MIN_BATCH_DETECTION_FRAC Min detection fraction per batch (0 = off)      [0]
   MIN_BATCH_PASS_FRAC     Fraction of batches that must pass the above     [1.0]
   QC_RSD_FILTER           Remove if QC RSD > value in >= 50% of evaluable
@@ -128,7 +129,10 @@ Drift correction
   LOESS_QC_CV_SPANS / HUBER_QC_CV_KS / SPLINE_QC_CV_SPARS
                           Per-feature CV grid for the QC fit (empty = use fixed value)
   DRIFT_SAMPLE_MIN_OBS    Min sample points per feature for a samples fit  [10]
-  DRIFT_MIN_QC_PER_BATCH  Min QC per batch for a QC fit (qc / hybrid)      [4]
+  DRIFT_MIN_QC_PER_BATCH  Min QC per batch for a QC fit (qc / hybrid)      [5]
+  DRIFT_MIN_QC_NONLINEAR  Min QC per batch for a LOESS / spline fit; below
+                          it Huber (linear) is used, and pmp_qcrsc leaves
+                          the batch uncorrected (0 = off)                  [8]
   DRIFT_MIN_QC_COVERAGE   Min share of a batch's samples between its first
                           and last QC for a QC fit (qc / hybrid / auto)  [0.8]
   DRIFT_MIN_LTQC_VALIDATE Min ltQC per batch to validate a hybrid samples fit [2]
@@ -137,7 +141,7 @@ Drift correction
                           drift=auto QC-tier grids    [0.5,0.75,0.9 / 1.0,1.345,2.0 / 0.4,0.6,0.8]
   AUTO_SAMPLE_LOESS_SPANS / AUTO_SAMPLE_HUBER_KS / AUTO_SAMPLE_SPLINE_SPARS
                           drift=auto samples-tier grids [0.3,0.6,0.9 / 1.0,1.345,2.0 / 0.5,0.7,0.9]
-  AUTO_MIN_QC_PER_BATCH / AUTO_MIN_LTQC_VALIDATE / AUTO_MIN_CV_OBS         [4 / 2 / 4]
+  AUTO_MIN_QC_PER_BATCH / AUTO_MIN_LTQC_VALIDATE / AUTO_MIN_CV_OBS         [5 / 2 / 4]
   AUTO_MIN_IMPROVEMENT    Relative score gain over flat needed to correct  [0.05]
 
 Batch correction
@@ -155,6 +159,7 @@ Batch correction
 Output
   NORMALIZATION           none | pqn (after correction)                    [none]
   RSD_THRESHOLD           QC RSD cutoff for the _rsdXX / _batchrsdXX files [0.30]
+  D_RATIO_THRESHOLD       D-ratio cutoff for the same files (0 = off)      [0.50]
   SAVE_PRE_CORRECTION_PLOTS                                                [TRUE]
 
 Runtime
@@ -206,7 +211,7 @@ out_xlsx   <- file.path(project_folder, "intermediates", mode_label, "notame_rev
 interdir   <- file.path(project_folder, "intermediates", mode_label)
 output_dir <- file.path(project_folder, "output",        mode_label)
 
-QC_DETECTION_LIMIT     <- as.numeric(get_env("QC_DETECTION_LIMIT",     "0.60"))
+QC_DETECTION_LIMIT     <- as.numeric(get_env("QC_DETECTION_LIMIT",     "0.70"))
 SAMPLE_DETECTION_LIMIT <- as.numeric(get_env("SAMPLE_DETECTION_LIMIT", "0.20"))
 
 blank_ratio_env <- get_env("BLANK_RATIO", "none")
@@ -236,6 +241,7 @@ if (get_env("MAX_BATCH_MISSINGNESS", "") != "")
   stop("MAX_BATCH_MISSINGNESS has been replaced by the batch rules (BATCH_DETECTION_MAD_K, ",
        "MAX_BATCH_REMOVED_FRAC, MIN_BATCH_SAMPLES, BATCH_QC_REMOVE) -- see --help; remove it from your settings.")
 RSD_THRESHOLD <- as.numeric(get_env("RSD_THRESHOLD", "0.30"))
+D_RATIO_THRESHOLD <- suppressWarnings(as.numeric(get_env("D_RATIO_THRESHOLD", "0.50")))
 
 # Correction methods: each CORRECTION_METHODS entry is a "drift:basis:batch"
 # spec, not one opaque name per combination -- see the --help text above
@@ -250,7 +256,8 @@ LOESS_SAMPLE_SPAN         <- as.numeric(get_env("LOESS_SAMPLE_SPAN", "0.9"))
 SPLINE_QC_SPAR            <- as.numeric(get_env("SPLINE_QC_SPAR", "0.6"))
 SPLINE_SAMPLE_SPAR        <- as.numeric(get_env("SPLINE_SAMPLE_SPAR", "0.8"))
 DRIFT_SAMPLE_MIN_OBS      <- as.integer(get_env("DRIFT_SAMPLE_MIN_OBS", "10"))
-DRIFT_MIN_QC_PER_BATCH    <- as.integer(get_env("DRIFT_MIN_QC_PER_BATCH", "4"))
+DRIFT_MIN_QC_PER_BATCH    <- as.integer(get_env("DRIFT_MIN_QC_PER_BATCH", "5"))
+DRIFT_MIN_QC_NONLINEAR    <- suppressWarnings(as.integer(get_env("DRIFT_MIN_QC_NONLINEAR", "8")))
 DRIFT_MIN_LTQC_VALIDATE   <- as.integer(get_env("DRIFT_MIN_LTQC_VALIDATE", "2"))
 DRIFT_MIN_QC_COVERAGE     <- suppressWarnings(as.numeric(get_env("DRIFT_MIN_QC_COVERAGE", "0.8")))
 DRIFT_HYBRID_VALIDATE     <- as.logical(get_env("DRIFT_HYBRID_VALIDATE", "TRUE"))
@@ -288,7 +295,7 @@ AUTO_SPLINE_SPARS       <- parse_num_list(get_env("AUTO_SPLINE_SPARS",       "0.
 AUTO_SAMPLE_LOESS_SPANS <- parse_num_list(get_env("AUTO_SAMPLE_LOESS_SPANS", "0.3,0.6,0.9"))
 AUTO_SAMPLE_HUBER_KS    <- parse_num_list(get_env("AUTO_SAMPLE_HUBER_KS",    "1.0,1.345,2.0"))
 AUTO_SAMPLE_SPLINE_SPARS <- parse_num_list(get_env("AUTO_SAMPLE_SPLINE_SPARS", "0.5,0.7,0.9"))
-AUTO_MIN_QC_PER_BATCH   <- as.integer(get_env("AUTO_MIN_QC_PER_BATCH",  "4"))
+AUTO_MIN_QC_PER_BATCH   <- as.integer(get_env("AUTO_MIN_QC_PER_BATCH",  "5"))
 AUTO_MIN_LTQC_VALIDATE  <- as.integer(get_env("AUTO_MIN_LTQC_VALIDATE", "2"))
 AUTO_MIN_CV_OBS         <- as.integer(get_env("AUTO_MIN_CV_OBS",       "4"))
 AUTO_MIN_IMPROVEMENT    <- suppressWarnings(as.numeric(get_env("AUTO_MIN_IMPROVEMENT", "0.05")))
@@ -328,9 +335,9 @@ run_preflight_checks(
   batch_detection_mad_k = BATCH_DETECTION_MAD_K, max_batch_removed_frac = MAX_BATCH_REMOVED_FRAC,
   min_batch_samples = MIN_BATCH_SAMPLES, batch_qc_remove = BATCH_QC_REMOVE, qc_outlier_mad_k = QC_OUTLIER_MAD_K,
   qc_outlier_min_n = QC_OUTLIER_MIN_N,
-  rsd_threshold = RSD_THRESHOLD, ruv_k = RUV_K, serrf_num = SERRF_NUM, loess_qc_span = LOESS_QC_SPAN,
+  rsd_threshold = RSD_THRESHOLD, d_ratio_threshold = D_RATIO_THRESHOLD, ruv_k = RUV_K, serrf_num = SERRF_NUM, loess_qc_span = LOESS_QC_SPAN,
   loess_sample_span = LOESS_SAMPLE_SPAN, drift_sample_min_obs = DRIFT_SAMPLE_MIN_OBS,
-  drift_min_qc_per_batch = DRIFT_MIN_QC_PER_BATCH,
+  drift_min_qc_per_batch = DRIFT_MIN_QC_PER_BATCH, drift_min_qc_nonlinear = DRIFT_MIN_QC_NONLINEAR,
   drift_min_ltqc_validate = DRIFT_MIN_LTQC_VALIDATE, drift_min_qc_coverage = DRIFT_MIN_QC_COVERAGE,
   auto_loess_spans = AUTO_LOESS_SPANS, auto_huber_ks = AUTO_HUBER_KS, auto_spline_spars = AUTO_SPLINE_SPARS,
   auto_sample_loess_spans = AUTO_SAMPLE_LOESS_SPANS, auto_sample_huber_ks = AUTO_SAMPLE_HUBER_KS,
@@ -587,11 +594,13 @@ if (QC_OUTLIER_MAD_K > 0) {
 # before the detection-based feature filters below, so a bad batch is gone
 # before it can remove features. Always computed and written to
 # batch_qc.csv; BATCH_QC_REMOVE=FALSE flags failing batches without removing
-# them. Removed injections counted per batch: IN_SAMPLE_QC exclusions (from
-# the converter) plus the detection-rate and outlier removals above.
+# them. Removed injections counted per batch: every Sample / QC / ltQC the
+# converter left out (exclude_for_downstream, the IN_SAMPLE_QC rule, sheet
+# rows with no column in the feature table -- see excluded_samples.csv) plus
+# the detection-rate and outlier removals above. Blanks etc. don't count.
 rl_now  <- if (length(removed_log) > 0) do.call(rbind, removed_log) else NULL
 excl_qc <- convert_result$excluded
-excl_qc <- if (!is.null(excl_qc)) excl_qc[startsWith(excl_qc$reason, "sample QC"), , drop = FALSE] else NULL
+excl_qc <- if (!is.null(excl_qc)) excl_qc[excl_qc$type %in% c("Sample", "QC", "ltQC"), , drop = FALSE] else NULL
 removed_by_batch <- c(if (!is.null(rl_now)) as.character(rl_now$Batch),
                       if (!is.null(excl_qc)) as.character(excl_qc$batch_plate))
 removed_by_batch <- if (length(removed_by_batch) > 0) c(table(removed_by_batch)) else integer(0)
@@ -639,17 +648,20 @@ zero_var <- apply(assay(data), 1, function(x) {
 data <- data[!zero_var, ]
 n_after_zerovar <- nrow(data)
 
-# Per-batch detection filter: feature must have >= MIN_BATCH_DETECTION
-# observations in EVERY batch, unconditionally -- deliberately NOT relaxed by
-# MIN_BATCH_PASS_FRAC (unlike MIN_BATCH_DETECTION_FRAC below). This is a
-# correctness floor, not a tunable quality bar: a batch with zero real
-# detections for a feature becomes a block of identical LoD/2 placeholders,
-# which gives that batch exactly zero within-batch variance for the feature
-# -- ComBat detects this explicitly and responds by excluding the feature
-# from batch correction in EVERY batch, not just the bad one, silently
-# losing correction for an otherwise perfectly fine feature. MIN_BATCH_PASS_FRAC
-# exists to tolerate a batch being weak for a feature, not absent; keeping
-# this filter unconditional is what prevents "weak" sliding into "absent".
+# Per-batch presence filter: feature must have >= MIN_BATCH_DETECTION
+# non-missing values in EVERY batch, unconditionally -- deliberately NOT
+# relaxed by MIN_BATCH_PASS_FRAC (unlike MIN_BATCH_DETECTION_FRAC below). This
+# is a correctness floor, not a quality bar: a batch with no values for a
+# feature becomes a block of identical LoD/2 placeholders (lod2_impute() only
+# fills NA), which gives that batch exactly zero within-batch variance for the
+# feature -- ComBat detects this explicitly and responds by excluding the
+# feature from batch correction in EVERY batch, not just the bad one.
+# It counts values, not detections: with IN_DETECTED_TABLE, gap-filled values
+# are real integrated intensities that vary, so a batch where the peak picker
+# never fired still has no zero-variance block. Counting detections here made
+# the filter far stricter than its purpose, and stricter the more batches
+# there are (each batch is another chance to miss). Feature quality is judged
+# by the QC detection, QC-RSD and D-ratio criteria (Broadhurst et al. 2018).
 # A consistently bad batch is removed earlier by the batch rules (see
 # batch_qc_table()), before it can remove features here.
 # Per-batch attribution of the two filters below: logged, written to
@@ -690,14 +702,15 @@ if (MIN_BATCH_DETECTION > 0) {
   cd_batch  <- as.data.frame(colData(data))
   batches   <- unique(cd_batch$Batch)
   det       <- detected_matrix(data, DETECTED_MASK)
+  present   <- !is.na(assay(data))
   batch_det <- do.call(cbind, lapply(batches, function(b) {
     idx <- which(cd_batch$Batch == b)
-    rowSums(det[, idx, drop = FALSE])
+    rowSums(present[, idx, drop = FALSE])
   }))
   colnames(batch_det) <- batches
   pass_batches <- apply(batch_det, 1, function(x) all(x >= MIN_BATCH_DETECTION))
   log_batch_veto(batch_det < MIN_BATCH_DETECTION, 1,
-                 sprintf("Per-batch detection (>= %d per batch)", MIN_BATCH_DETECTION),
+                 sprintf("Per-batch presence (>= %d non-missing per batch)", MIN_BATCH_DETECTION),
                  det, cd_batch$Batch)
   data <- data[pass_batches, ]
 }
@@ -750,7 +763,7 @@ filter_log <- data.frame(
     sprintf("QC detection (>= %.0f%%)", QC_DETECTION_LIMIT * 100),
     sprintf("Sample detection (>= %.0f%%)", SAMPLE_DETECTION_LIMIT * 100),
     "Zero variance",
-    if (MIN_BATCH_DETECTION > 0) sprintf("Per-batch detection (>= %d per batch)", MIN_BATCH_DETECTION) else "Per-batch detection (disabled)",
+    if (MIN_BATCH_DETECTION > 0) sprintf("Per-batch presence (>= %d non-missing per batch)", MIN_BATCH_DETECTION) else "Per-batch presence (disabled)",
     if (MIN_BATCH_DETECTION_FRAC > 0) sprintf("Per-batch detection (>= %.0f%% per batch)", MIN_BATCH_DETECTION_FRAC * 100) else "Per-batch detection, fraction (disabled)",
     if (!is.na(QC_RSD_FILTER)) sprintf("QC-RSD filter (> %.0f%% in >= 50%% of evaluable batches removed)", QC_RSD_FILTER * 100) else "QC-RSD filter (disabled)"
   ),
@@ -943,7 +956,8 @@ params <- list(
   huber_qc_k = HUBER_QC_K, huber_sample_k = HUBER_SAMPLE_K,
   spline_qc_spar = SPLINE_QC_SPAR, spline_sample_spar = SPLINE_SAMPLE_SPAR,
   drift_sample_min_obs = DRIFT_SAMPLE_MIN_OBS,
-  min_qc_per_batch = DRIFT_MIN_QC_PER_BATCH, min_ltqc_validate = DRIFT_MIN_LTQC_VALIDATE,
+  min_qc_per_batch = DRIFT_MIN_QC_PER_BATCH, min_qc_nonlinear = DRIFT_MIN_QC_NONLINEAR,
+  min_ltqc_validate = DRIFT_MIN_LTQC_VALIDATE,
   min_qc_coverage = DRIFT_MIN_QC_COVERAGE,
   drift_hybrid_validate = DRIFT_HYBRID_VALIDATE,
   loess_qc_cv_spans = LOESS_QC_CV_SPANS, huber_qc_cv_ks = HUBER_QC_CV_KS,
@@ -1085,12 +1099,20 @@ for (method in CORRECTION_METHODS) {
     # Full feature set
     write_outputs(combined, "", "All features")
 
+    # Quality filters after correction (Broadhurst et al. 2018): QC RSD and,
+    # unless D_RATIO_THRESHOLD = 0, D-ratio (robust: MAD(QC) / MAD(non-QC)).
+    # The D-ratio part is global and applies to both exports below.
+    dratio_keep <- if (D_RATIO_THRESHOLD > 0)
+      !is.na(rowData(combined)$D_ratio_r) & rowData(combined)$D_ratio_r < D_RATIO_THRESHOLD
+    else rep(TRUE, nrow(combined))
+    dratio_label <- if (D_RATIO_THRESHOLD > 0) sprintf(", D-ratio < %.0f%%", D_RATIO_THRESHOLD * 100) else ""
+
     # Global QC-RSD filter
     rsd_suffix <- paste0("_rsd", round(RSD_THRESHOLD * 100))
     tryCatch({
-      global_keep <- !is.na(rowData(combined)$RSD_r) & rowData(combined)$RSD_r < RSD_THRESHOLD
+      global_keep <- !is.na(rowData(combined)$RSD_r) & rowData(combined)$RSD_r < RSD_THRESHOLD & dratio_keep
       write_outputs(combined[global_keep, ], rsd_suffix,
-                    sprintf("QC RSD < %.0f%%", RSD_THRESHOLD * 100))
+                    sprintf("QC RSD < %.0f%%%s", RSD_THRESHOLD * 100, dratio_label))
     }, error = function(e) message("WARNING: global RSD filter export failed (", method, "): ", conditionMessage(e)))
 
     # Batchwise QC-RSD filter (pass in >= 50% of batches)
@@ -1099,9 +1121,9 @@ for (method in CORRECTION_METHODS) {
       tryCatch({
         batch_rsd_mat <- as.matrix(as.data.frame(rowData(combined))[, batch_rsd_cols, drop = FALSE])
         frac_passing  <- rowMeans(batch_rsd_mat < RSD_THRESHOLD, na.rm = TRUE)
-        write_outputs(combined[!is.na(frac_passing) & frac_passing >= 0.5, ],
+        write_outputs(combined[!is.na(frac_passing) & frac_passing >= 0.5 & dratio_keep, ],
                       paste0("_batchrsd", round(RSD_THRESHOLD * 100)),
-                      sprintf("Per-batch QC RSD < %.0f%% in >= 50%% of batches", RSD_THRESHOLD * 100))
+                      sprintf("Per-batch QC RSD < %.0f%% in >= 50%% of batches%s", RSD_THRESHOLD * 100, dratio_label))
       }, error = function(e) message("WARNING: batchwise RSD filter export failed (", method, "): ", conditionMessage(e)))
     }
     nrow(combined)

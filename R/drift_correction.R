@@ -10,6 +10,8 @@
 # DRIFT_FAMILIES                 — loess / huber / spline settings for the above
 # qc_supports_batch()            — the QC-count + QC-coverage rule deciding
 #                                   whether a batch gets a QC-based fit
+# qc_allows_nonlinear()          — whether a batch has enough QC for a
+#                                   nonlinear (LOESS / spline) QC fit
 # gate_by_qc_count()             — basis="qc": applies that rule
 # resolve_drift_fn()             — (drift_method, basis) -> function(se_b, params)
 # qc_cv_correct_batch()          — QC fit with span/k/spar chosen per feature by
@@ -196,6 +198,7 @@ hybrid_correct_batch <- function(se_b, label, qc_fn, qc_desc, sample_fn,
 DRIFT_FAMILIES <- list(
   loess = list(
     label       = "LOESS",
+    nonlinear   = TRUE,
     qc_pred     = function(p) function(x, y, xn) fit_predict_loess(x, y, xn, span = p$loess_qc_span),
     sample_pred = function(p) function(x, y, xn)
       fit_predict_loess(x, y, xn, span = p$loess_sample_span, family = "symmetric"),
@@ -204,6 +207,7 @@ DRIFT_FAMILIES <- list(
   ),
   huber = list(
     label       = "Huber",
+    nonlinear   = FALSE,
     qc_pred     = function(p) function(x, y, xn) fit_predict_huber(x, y, xn, k = p$huber_qc_k),
     sample_pred = function(p) function(x, y, xn) fit_predict_huber(x, y, xn, k = p$huber_sample_k),
     cv_grid     = function(p) list(huber_ks = p$huber_qc_cv_ks),
@@ -211,6 +215,7 @@ DRIFT_FAMILIES <- list(
   ),
   spline = list(
     label       = "spline",
+    nonlinear   = TRUE,
     qc_pred     = function(p) function(x, y, xn) fit_predict_spline(x, y, xn, spar = p$spline_qc_spar),
     sample_pred = function(p) function(x, y, xn) fit_predict_spline(x, y, xn, spar = p$spline_sample_spar),
     cv_grid     = function(p) list(spline_spars = p$spline_qc_cv_spars),
@@ -242,6 +247,19 @@ qc_supports_batch <- function(se_b, min_qc, min_coverage) {
                                  n_qc, min_qc, 100 * cov, 100 * min_coverage))
 }
 
+# Broadhurst et al. 2018 (Metabolomics 14:72): "If a nonlinear signal
+# correction algorithm is to be used, then it is recommended that at least
+# eight pooled QCs samples are used". A batch with fewer QC (but enough for
+# qc_supports_batch()) gets a linear Huber fit on its QC instead of LOESS /
+# spline / notame_spline; drift=auto offers it only Huber and flat. NULL or 0
+# turns the rule off.
+qc_allows_nonlinear <- function(se_b, min_qc_nonlinear) {
+  is.null(min_qc_nonlinear) || sum(colData(se_b)$QC == "QC") >= min_qc_nonlinear
+}
+linear_fallback_note <- function(se_b, min_qc_nonlinear)
+  sprintf("  Batch %s: %d QC sample(s), fewer than the %d needed for a nonlinear fit -- using QC-based Huber (linear) instead",
+          unique(colData(se_b)$Batch), sum(colData(se_b)$QC == "QC"), min_qc_nonlinear)
+
 # basis = "qc": applies correct_fn(se_b) only if qc_supports_batch(); otherwise
 # leaves the batch uncorrected (no samples-based fallback).
 gate_by_qc_count <- function(se_b, min_qc_per_batch, min_qc_coverage, correct_fn) {
@@ -261,20 +279,30 @@ gate_by_qc_count <- function(se_b, min_qc_per_batch, min_qc_coverage, correct_fn
 # resolved settings built in notame-workflow.r.
 resolve_drift_fn <- function(drift_method, basis) {
   if (drift_method == "notame_spline" && basis == "qc")
-    return(function(se_b, p) gate_by_qc_count(se_b, p$min_qc_per_batch, p$min_qc_coverage, process_batch))
+    return(function(se_b, p) gate_by_qc_count(se_b, p$min_qc_per_batch, p$min_qc_coverage, function(x) {
+      if (qc_allows_nonlinear(x, p$min_qc_nonlinear)) return(process_batch(x))
+      message(linear_fallback_note(x, p$min_qc_nonlinear))
+      drift_correct_batch(x, DRIFT_FAMILIES$huber$qc_pred(p), "Huber", train_group = "QC", min_obs = 4)
+    }))
 
   fam <- DRIFT_FAMILIES[[drift_method]]
   if (is.null(fam) || !basis %in% c("qc", "samples", "hybrid"))
     stop("No drift-correction dispatch for drift_method='", drift_method, "', basis='", basis, "'")
 
   # QC-anchored step: per-feature CV over the grid if one is set, else the
-  # fixed parameter for every feature.
+  # fixed parameter for every feature. A nonlinear family in a batch with too
+  # few QC for it (qc_allows_nonlinear()) uses the Huber settings instead.
   qc_step <- function(se_b, p) {
-    grid <- fam$cv_grid(p)
+    f <- fam
+    if (f$nonlinear && !qc_allows_nonlinear(se_b, p$min_qc_nonlinear)) {
+      message(linear_fallback_note(se_b, p$min_qc_nonlinear))
+      f <- DRIFT_FAMILIES$huber
+    }
+    grid <- f$cv_grid(p)
     if (length(grid[[1]]) > 0)
       do.call(qc_cv_correct_batch, c(list(se_b), grid, list(min_obs = p$min_qc_per_batch)))
     else
-      drift_correct_batch(se_b, fam$qc_pred(p), fam$label, train_group = "QC", min_obs = 4)
+      drift_correct_batch(se_b, f$qc_pred(p), f$label, train_group = "QC", min_obs = 4)
   }
   qc_desc <- function(p) {
     if (length(fam$cv_grid(p)[[1]]) > 0)
@@ -745,7 +773,7 @@ rank_select_family <- function(agg_by_batch, families) {
 # qc_permanova_* in qc_metrics.R -- if LOO-CV improves but D-ratio disagrees,
 # that disagreement is itself worth noticing, not something to average away).
 select_qc_candidate_per_batch <- function(batches, batch_names, eligible_idx, candidates, min_cv_obs,
-                                          min_improvement = 0) {
+                                          min_improvement = 0, min_qc_nonlinear = 0) {
   if (length(eligible_idx) == 0) return(list(winners = list(), log = NULL))
 
   message("==> QC-based batches (", length(eligible_idx), "): evaluating ",
@@ -753,23 +781,33 @@ select_qc_candidate_per_batch <- function(batches, batch_names, eligible_idx, ca
 
   families <- candidate_family(candidates)
   flat_ci  <- which(families == "flat")
+  linear_ci <- which(families %in% c("huber", "flat"))
 
   # --- Pass 1: compute each batch's scores once (no winner decided yet) ---
+  # A batch with fewer than min_qc_nonlinear QC is scored on Huber and flat
+  # only (qc_allows_nonlinear()); its nonlinear candidates stay NA.
   batch_data <- vector("list", length(eligible_idx))
   for (row in seq_along(eligible_idx)) {
     bi     <- eligible_idx[row]
     se_b   <- batches[[bi]]
     qc_idx <- which(colData(se_b)$QC == "QC")
     inj    <- as.numeric(colData(se_b)$Injection_order)
+    linear_only <- !qc_allows_nonlinear(se_b, min_qc_nonlinear)
+    eval_ci <- if (linear_only) linear_ci else seq_along(candidates)
+    if (linear_only)
+      message("  Batch ", batch_names[bi], ": ", length(qc_idx), " QC sample(s), fewer than the ",
+              min_qc_nonlinear, " needed for a nonlinear fit -- Huber and flat only")
 
-    cv_scores <- raw_feature_cv_scores(assay(se_b, 1), qc_idx, inj, candidates,
+    cv_scores <- raw_feature_cv_scores(assay(se_b, 1), qc_idx, inj, candidates[eval_ci],
                                         min_obs = min_cv_obs,
                                         progress_label = paste0("Batch ", batch_names[bi]))
     sc  <- aggregate_candidate_scores(cv_scores)
-    agg <- sc$agg
+    agg <- setNames(rep(NA_real_, length(candidates)), vapply(candidates, `[[`, character(1), "name"))
+    agg[eval_ci] <- sc$agg
     message("  Batch ", batch_names[bi], ": candidates compared on ", sc$n_features, " feature(s)")
 
-    qc_dratios <- vapply(candidates, function(cand) {
+    qc_dratios <- rep(NA_real_, length(candidates))
+    qc_dratios[eval_ci] <- vapply(candidates[eval_ci], function(cand) {
       mat_trial <- apply_drift_candidate_to_batch(assay(se_b, 1), qc_idx, inj,
                                                     cand$predict_fn, min_obs = min_cv_obs,
                                                     quiet = TRUE)
@@ -778,17 +816,25 @@ select_qc_candidate_per_batch <- function(batches, batch_names, eligible_idx, ca
       eval_ltqc_dratio(se_trial)
     }, numeric(1))
 
-    batch_data[[row]] <- list(bi = bi, agg = agg, dratios = qc_dratios)
+    batch_data[[row]] <- list(bi = bi, agg = agg, dratios = qc_dratios, linear_only = linear_only)
   }
 
-  # --- Family lock: rank-pooled across all eligible batches ---
-  locked_family <- rank_select_family(lapply(batch_data, `[[`, "agg"), families)
-  if (is.na(locked_family)) {
+  # --- Family lock: rank-pooled across the eligible batches that may use
+  # every family (Huber-only batches don't vote) ---
+  voters <- !vapply(batch_data, `[[`, logical(1), "linear_only")
+  if (!all(voters))
+    message("==> QC-tier: ", sum(!voters), " batch(es) with fewer than ", min_qc_nonlinear,
+            " QC use Huber or flat",
+            if (any(voters)) paste0("; the family lock is decided by the other ", sum(voters)) else "")
+  locked_family <- rank_select_family(lapply(batch_data[voters], `[[`, "agg"), families)
+  if (!any(voters)) {
+    # nothing to lock: every batch is already restricted to Huber + flat
+  } else if (is.na(locked_family)) {
     message("==> QC-tier: no family could be ranked ",
             "(only one family in the grid, or no usable evidence) -- leaving search unrestricted")
   } else {
     message("==> QC-tier family lock: '", locked_family, "' (rank-sum across ",
-            length(eligible_idx), " batch(es)) -- restricting per-batch search to this family + flat")
+            sum(voters), " batch(es)) -- restricting their per-batch search to this family + flat")
   }
 
   # --- Pass 2: pick each batch's own winner, restricted to the locked family if any ---
@@ -801,7 +847,9 @@ select_qc_candidate_per_batch <- function(batches, batch_names, eligible_idx, ca
     agg     <- batch_data[[row]]$agg
     qc_dratios <- batch_data[[row]]$dratios
 
-    allowed_ci <- if (!is.na(locked_family)) which(families %in% c(locked_family, "flat")) else seq_along(candidates)
+    allowed_ci <- if (batch_data[[row]]$linear_only) linear_ci
+                  else if (!is.na(locked_family)) which(families %in% c(locked_family, "flat"))
+                  else seq_along(candidates)
     winner_ci  <- pick_candidate(agg, allowed_ci, flat_ci, min_improvement)
 
     for (ci in seq_along(candidates)) {
@@ -987,7 +1035,8 @@ auto_select_drift_correction <- function(data,
                                           min_cv_obs          = 4,
                                           sample_min_obs      = 10,
                                           min_improvement     = 0.05,
-                                          min_qc_coverage     = 0) {
+                                          min_qc_coverage     = 0,
+                                          min_qc_nonlinear    = 0) {
   basis   <- match.arg(basis)
   batches <- split_by_batch(data)
   batch_names <- vapply(batches, function(se_b) as.character(unique(colData(se_b)$Batch)), character(1))
@@ -1028,7 +1077,7 @@ auto_select_drift_correction <- function(data,
 
   qc_candidates <- build_drift_candidates(loess_spans, huber_ks, spline_spars, include_flat = TRUE)
   qc_result  <- select_qc_candidate_per_batch(batches, batch_names, qc_eligible_idx, qc_candidates, min_cv_obs,
-                                               min_improvement)
+                                               min_improvement, min_qc_nonlinear)
   qc_winners <- qc_result$winners
 
   sample_candidates <- build_drift_candidates(sample_loess_spans, sample_huber_ks, sample_spline_spars,

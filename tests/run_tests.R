@@ -113,6 +113,21 @@ se_early <- make_se(mat, early, rep("B3", n), inj)
 check("loess:qc leaves a batch with poor QC coverage uncorrected",
       identical(assay(suppressMessages(resolve_drift_fn("loess", "qc")(se_early, p)), 1), assay(se_early, 1)))
 
+# Broadhurst et al. 2018: nonlinear fits need >= 8 QC. This batch has 7, so
+# loess:qc must give exactly the Huber fit, and auto must not offer LOESS/spline.
+p8 <- modifyList(p, list(min_qc_nonlinear = 8))
+check("loess:qc uses Huber in a batch with fewer QC than DRIFT_MIN_QC_NONLINEAR",
+      identical(assay(suppressMessages(resolve_drift_fn("loess", "qc")(se, p8)), 1),
+                assay(suppressMessages(resolve_drift_fn("huber", "qc")(se, p8)), 1)))
+cands <- build_drift_candidates(0.75, 1.345, 0.6)
+sel <- function(min_nl) suppressMessages(select_qc_candidate_per_batch(list(se), "B1", 1L, cands, 4,
+                                                                        min_qc_nonlinear = min_nl))$log
+lg8 <- sel(8); lg0 <- sel(0)
+check("auto: a batch with fewer QC than DRIFT_MIN_QC_NONLINEAR scores only Huber and flat",
+      all(is.na(lg8$prediction_score[lg8$family %in% c("loess", "spline")])) &&
+      lg8$family[lg8$selected] %in% c("huber", "flat") &&
+      !any(is.na(lg0$prediction_score)))
+
 no_qc <- make_se(mat, rep("Sample", n), rep("B2", n), inj)
 check("hybrid leaves a batch with no QC and no ltQC uncorrected",
       identical(assay(suppressMessages(resolve_drift_fn("huber", "hybrid")(no_qc, p)), 1), assay(no_qc, 1)))

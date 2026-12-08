@@ -99,9 +99,10 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
                                   batch_detection_mad_k = 2.5, max_batch_removed_frac = 0.5,
                                   min_batch_samples = 10L, batch_qc_remove = TRUE,
                                   qc_outlier_mad_k, qc_outlier_min_n,
-                                  rsd_threshold, ruv_k, serrf_num, loess_qc_span,
+                                  rsd_threshold, d_ratio_threshold = 0.5, ruv_k, serrf_num, loess_qc_span,
                                   loess_sample_span, drift_sample_min_obs,
-                                  drift_min_qc_per_batch, drift_min_ltqc_validate, drift_min_qc_coverage,
+                                  drift_min_qc_per_batch, drift_min_qc_nonlinear = 8L,
+                                  drift_min_ltqc_validate, drift_min_qc_coverage,
                                   auto_loess_spans, auto_huber_ks, auto_spline_spars,
                                   auto_sample_loess_spans, auto_sample_huber_ks, auto_sample_spline_spars,
                                   auto_min_qc_per_batch, auto_min_ltqc_validate, auto_min_cv_obs,
@@ -220,6 +221,7 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
   problems <- check_numeric(problems, "QC_OUTLIER_MAD_K", qc_outlier_mad_k, min = 0)
   problems <- check_numeric(problems, "QC_OUTLIER_MIN_N", qc_outlier_min_n, min = 1)
   problems <- check_numeric(problems, "RSD_THRESHOLD",           rsd_threshold,           min = 0)
+  problems <- check_numeric(problems, "D_RATIO_THRESHOLD",       d_ratio_threshold,       min = 0)
   problems <- check_numeric(problems, "LOESS_QC_SPAN",           loess_qc_span,           min = 0, max = 1)
   problems <- check_numeric(problems, "LOESS_SAMPLE_SPAN",       loess_sample_span,       min = 0, max = 1)
   problems <- check_numeric(problems, "SPLINE_QC_SPAR",          spline_qc_spar,          min = 0)
@@ -236,6 +238,7 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
   problems <- check_numeric(problems, "SERRF_NUM",               serrf_num,              min = 1)
   problems <- check_numeric(problems, "DRIFT_SAMPLE_MIN_OBS",    drift_sample_min_obs,   min = 4)
   problems <- check_numeric(problems, "DRIFT_MIN_QC_PER_BATCH",  drift_min_qc_per_batch, min = 1)
+  problems <- check_numeric(problems, "DRIFT_MIN_QC_NONLINEAR",  drift_min_qc_nonlinear, min = 0)
   problems <- check_numeric(problems, "DRIFT_MIN_QC_COVERAGE",   drift_min_qc_coverage,  min = 0, max = 1)
   problems <- check_numeric(problems, "DRIFT_MIN_LTQC_VALIDATE", drift_min_ltqc_validate, min = 2)
   problems <- check_numeric_list(problems, "AUTO_LOESS_SPANS",        auto_loess_spans,        min = 0, max = 1)

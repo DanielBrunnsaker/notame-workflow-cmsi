@@ -110,7 +110,10 @@ xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
     rule <- sample_qc_rule(sample_qc_csv, sheet$sample_label, mapped_type(sheet$sample_type), sample_qc_thresholds)
     reason[is.na(reason)] <- rule[is.na(reason)]
   }
+  # type: the pipeline's sample type (Sample / QC / ltQC / Blank / ...), so
+  # the batch rules can count excluded injections per batch.
   excluded <- data.frame(sample_label = sheet$sample_label, sample_type = sheet$sample_type,
+                         type = mapped_type(sheet$sample_type),
                          batch_plate = sheet$batch_plate, reason = reason,
                          stringsAsFactors = FALSE)[!is.na(reason), , drop = FALSE]
   if (nrow(excluded) > 0) {
@@ -150,6 +153,7 @@ xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
             if (length(not_in_ft) > 10) ", ..." else "")
     m <- match(not_in_ft, sheet$sample_label)
     excluded <- rbind(excluded, data.frame(sample_label = not_in_ft, sample_type = sheet$sample_type[m],
+                                           type = mapped_type(sheet$sample_type[m]),
                                            batch_plate = sheet$batch_plate[m], reason = "not in feature table",
                                            stringsAsFactors = FALSE))
   }

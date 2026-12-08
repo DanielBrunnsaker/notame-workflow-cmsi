@@ -365,7 +365,8 @@ BATCH_METHOD_REGISTRY <- list(
     run_waveica_v1(se, wf = p$waveica_v1_wf, alpha_grid = p$waveica_v1_alpha,
                     t_grid = p$waveica_v1_t, k_grid = p$waveica_v1_k, t2 = p$waveica_v1_t2,
                     eval_group = p$waveica_v1_eval_group, obs_mask = p$obs_mask)),
-  pmp_qcrsc = list(kind = "atomic", fn = function(data, p) correct_pmp_qcrsc(data)),
+  pmp_qcrsc = list(kind = "atomic", fn = function(data, p)
+    correct_pmp_qcrsc(data, min_qc = max(4L, p$min_qc_per_batch, p$min_qc_nonlinear))),
   serrf     = list(kind = "atomic", fn = function(data, p) correct_serrf(data, num = p$serrf_num_eff, n_cores = p$n_cores))
 )
 
@@ -398,7 +399,8 @@ run_correction <- function(data, drift_method = "none", basis = "none",
         min_cv_obs = params$auto_min_cv_obs,
         sample_min_obs = params$drift_sample_min_obs,
         min_improvement = params$auto_min_improvement,
-        min_qc_coverage = params$min_qc_coverage)
+        min_qc_coverage = params$min_qc_coverage,
+        min_qc_nonlinear = params$min_qc_nonlinear)
     drift_log <- auto_result$log
     combined <- merge_notame_sets(auto_result$batches, merge = "samples")
   } else {
@@ -565,18 +567,22 @@ diag_nonpositive <- function(se, label = "") {
   invisible(counts)
 }
 
-correct_pmp_qcrsc <- function(data) {
+# min_qc: QC-RSC is a nonlinear (spline) fit, so the registry passes the
+# larger of DRIFT_MIN_QC_PER_BATCH and DRIFT_MIN_QC_NONLINEAR (Broadhurst et
+# al. 2018: at least eight pooled QCs for a nonlinear correction), and at
+# least 4.
+correct_pmp_qcrsc <- function(data, min_qc = 4L) {
   suppressPackageStartupMessages(library(pmp))
 
   obs_mask <- !is.na(assay(data, 1))
 
-  # Identify batches pmp will not have QC anchors for (< 4 QC samples).
-  # minQC=4 excludes their QCs from spline fitting but pmp still extrapolates
-  # the global spline into those batches, producing wildly incorrect values.
-  # Save their original values and restore after QCRSC.
+  # Identify batches with fewer than min_qc QC samples. minQC excludes their
+  # QCs from spline fitting but pmp still extrapolates the global spline into
+  # those batches, producing wildly incorrect values. Save their original
+  # values and restore after QCRSC.
   cd         <- as.data.frame(colData(data))
   qc_counts  <- tapply(cd$QC == "QC", as.character(cd$Batch), sum)
-  skip_batches <- names(qc_counts[qc_counts < 4])
+  skip_batches <- names(qc_counts[qc_counts < min_qc])
   orig_mat   <- assay(data, 1)
 
   message("==> Drift correction + batch correction (pmp QC-RSC)")
@@ -591,14 +597,14 @@ correct_pmp_qcrsc <- function(data) {
     batch   = colData(data)$Batch,
     classes = classes_for_pmp,
     spar    = 0,
-    minQC   = 4
+    minQC   = min_qc
   )
   diag_nonpositive(combined, "after QC-RSC")
 
   if (length(skip_batches) > 0) {
     skip_idx <- which(as.character(colData(combined)$Batch) %in% skip_batches)
     assay(combined, 1, withDimnames = FALSE)[, skip_idx] <- orig_mat[, skip_idx]
-    message("  Restored pre-correction values for batch(es) with <4 QCs: ",
+    message("  Restored pre-correction values for batch(es) with < ", min_qc, " QCs: ",
             paste(skip_batches, collapse = ", "))
     diag_nonpositive(combined, "after restore")
   }

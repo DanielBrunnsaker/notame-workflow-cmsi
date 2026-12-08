@@ -267,7 +267,7 @@ batch_qc_table <- function(se, det, n_removed, mad_k = 2.5, max_removed_frac = 0
              sprintf("median detection %.1f%% is %.1f MADs below the across-batch median (%.1f%%)",
                      x, out$detection_mads_below, med))
   r2 <- flag(max_removed_frac < 1, out$removed_frac > max_removed_frac,
-             sprintf("%d of %d injections removed by sample checks", out$n_removed, out$n_injections + out$n_removed))
+             sprintf("%d of %d injections excluded or removed", out$n_removed, out$n_injections + out$n_removed))
   r3 <- flag(min_samples > 0, out$n_samples < min_samples,
              sprintf("%d biological samples left (< %d)", out$n_samples, as.integer(min_samples)))
   out$flag_reason <- apply(cbind(r1, r2, r3), 1, function(r)
