@@ -222,7 +222,7 @@ QC-RSD filters, the correction and the imputation (they are never
 re-imputed), but every detection-based step treats them as missing:
 `MIN_QC_SAMPLE_DETECTION`, `MIN_SAMPLE_DETECTION`, `QC_DETECTION_LIMIT`,
 `SAMPLE_DETECTION_LIMIT`, `MIN_BATCH_DETECTION`, `MIN_BATCH_DETECTION_FRAC`,
-`MAX_BATCH_MISSINGNESS`, and the detection and missingness columns of
+`BATCH_DETECTION_MAD_K`, and the detection and missingness columns of
 `sample_detection_rate.csv` and `batch_summary.csv`. Without this table every
 non-missing value counts as detected. The log reports the share of present
 values that were gap-filled.
@@ -281,10 +281,13 @@ directly analogous substitute.
 | `SAMPLE_WEAK_INJECTION_RATIO` | No | `0.5` | With `IN_SAMPLE_QC`: exclude a Sample below this ratio **and** with `shift_flagged` |
 | `QC_OUTLIER_MAD_K` | No | `5` | Multivariate outlier check for QC/ltQC samples, run separately per group and per batch, after `MIN_QC_SAMPLE_DETECTION`'s removal. A sample is flagged if its PCA-space distance (log2 intensities, unit-variance scaled, top 5 PCs) from its batch group's median score exceeds `median(distances) + K * mad(distances)`. Lower = more aggressive; higher = more conservative. Complements `MIN_QC_SAMPLE_DETECTION` — catches a sample with a normal detection rate but an anomalous intensity profile (contamination, carryover, a degrading/recovering column). Batches with fewer than `QC_OUTLIER_MIN_N` samples of a group are skipped. Set to `0` to disable |
 | `QC_OUTLIER_MIN_N` | No | `3` | Minimum samples of a group (QC or ltQC) a batch must have for `QC_OUTLIER_MAD_K`'s check to run there. 3 is the practical floor — PCA correctly caps at 2 dimensions with 3 points and MAD of 3 distances is still well-defined (weak power, not meaningless), but 2 points give no third reference to judge "typical spread" against. Default is 3 rather than a higher conventional floor specifically because ltQC groups are often exactly 3 per batch by design — a higher default would silently skip ltQC's check in every batch for a setup like that |
+| `BATCH_DETECTION_MAD_K` | No | `2.5` | Batch rule: flag a batch whose median per-injection detection rate is more than K MADs below the median across batches (one-sided; R's `mad()`, so K reads like a z-score; 2.5 per Leys et al. 2013). Needs at least 5 batches. `0` = off |
+| `MAX_BATCH_REMOVED_FRAC` | No | `0.5` | Batch rule: flag a batch that lost more than this fraction of its injections to `IN_SAMPLE_QC`, the detection-rate checks and the QC outlier check. `1` = off |
+| `MIN_BATCH_SAMPLES` | No | `10` | Batch rule: flag a batch with fewer biological samples left after sample removal. `0` = off |
+| `BATCH_QC_REMOVE` | No | `TRUE` | `TRUE` removes flagged batches; `FALSE` only flags them (in the log, `batch_qc.csv` and `batch_summary.csv`) |
 | `MIN_BATCH_DETECTION` | No | `1` | Min number of detections a feature must have in every batch. Features absent from any entire batch are removed (set to `0` to disable) |
 | `MIN_BATCH_DETECTION_FRAC` | No | `0` (disabled) | Min fraction (0-1) of each batch's samples a feature must be detected in. Unlike `MIN_BATCH_DETECTION` (an absolute count), this scales with batch size, so batches of very different sizes get a consistent relative bar rather than a fixed count that's stringent for a small batch and lax for a large one. Applied in addition to `MIN_BATCH_DETECTION`, not instead of it. Most relevant for `batch=waveica`/`waveica_v1`, where LoD/2-imputed placeholders participate directly in fitting the correction — a batch with disproportionately more missingness than others risks its placeholder pattern being mistaken for real signal |
 | `MIN_BATCH_PASS_FRAC` | No | `1.0` | Fraction of batches that must clear `MIN_BATCH_DETECTION_FRAC` for a feature to survive it (does not relax `MIN_BATCH_DETECTION`). Lower it so one weak batch can't veto an otherwise well-detected feature. Works in steps of 1/n_batches |
-| `MAX_BATCH_MISSINGNESS` | No | (disabled) | Max fraction (0-1) of a batch's Sample cells that may be missing (after all feature filters); a batch above it is removed entirely and marked in `batch_summary.csv`. Feature filters are not re-run afterwards |
 | `QC_RSD_FILTER` | No | `none` | Pre-correction QC RSD cutoff (robust: MAD/median). A feature is removed if its RSD exceeds this in ≥ 50% of the batches where it can be evaluated (≥ 2 QC observations); features with no evaluable batch are kept. Set to e.g. `0.80` to enable |
 | `RSD_THRESHOLD` | No | `0.30` | RSD threshold for post-correction output filtering. Controls both global (`_rsdXX`) and per-batch (`_batchrsdXX`) filtered outputs. Suffix reflects the threshold, e.g. `_rsd40` if set to `0.40` |
 | `LOW_INT_FILTER_FRAC` | No | `0.10` | Low-intensity cutoff as fraction of mean p80 intensity (overridden by `LOW_INT_FILTER`) |
@@ -484,6 +487,7 @@ intermediates/
                                     # code are unchanged (FORCE_RECONVERT=TRUE to bypass)
     prefilter_log.csv               # feature counts after each filter step
     batch_summary.csv               # pre-correction per-batch missingness/QC-RSD
+    batch_qc.csv                    # batch rules: metrics, flag reason, removed (always written)
     batch_detection_filter.csv      # per-batch attribution of the per-batch detection filters (only if they removed features)
     run_log.csv                     # per-method success/failure, timing, feature count
     run_parameters.txt              # every setting's resolved value, seed, pipeline commit
@@ -515,24 +519,26 @@ Applied before correction, in order:
 3. QC/ltQC sample quality check — removes individual QC or ltQC samples with feature detection rate below `MIN_QC_SAMPLE_DETECTION` (e.g. empty injections, failed runs)
 4. Biological sample quality check — removes biological samples with feature detection rate below `MIN_SAMPLE_DETECTION` (failed injections; not an outlier test)
 5. QC/ltQC multivariate outlier check — removes individual QC or ltQC samples that are PCA-space distance outliers relative to their own batch's other samples of the same group (`QC_OUTLIER_MAD_K`; disabled by setting to `0`). Catches a sample that detects fine but has an anomalous intensity profile (contamination, carryover, a degrading/recovering column)
-6. QC detection — removes features not detected in ≥ `QC_DETECTION_LIMIT` of QC samples
-7. Sample detection — removes features not detected in ≥ `SAMPLE_DETECTION_LIMIT` of biological samples
-8. Zero variance — removes features with no variation across samples
-9. Per-batch detection (absolute) — removes features with fewer than `MIN_BATCH_DETECTION` real observations in any batch
-10. Per-batch detection (fraction) — removes features detected in less than `MIN_BATCH_DETECTION_FRAC` of a batch's samples, in more than (1 − `MIN_BATCH_PASS_FRAC`) of batches (disabled by default)
-11. QC-RSD filter — removes features whose QC robust RSD (MAD/median) exceeds `QC_RSD_FILTER` in ≥ 50% of the batches where it can be evaluated (disabled by default)
-12. Whole-batch removal — removes any batch whose Sample missingness exceeds `MAX_BATCH_MISSINGNESS` (disabled by default)
+6. Batch rules — flags a whole batch if its median per-injection detection rate is more than `BATCH_DETECTION_MAD_K` MADs below the median across batches, if it lost more than `MAX_BATCH_REMOVED_FRAC` of its injections in steps 3–5 (and to `IN_SAMPLE_QC`), or if fewer than `MIN_BATCH_SAMPLES` biological samples are left. Flagged batches are removed unless `BATCH_QC_REMOVE=FALSE`. This runs before the detection-based feature filters, so a bad batch is gone before it can remove features
+7. QC detection — removes features not detected in ≥ `QC_DETECTION_LIMIT` of QC samples
+8. Sample detection — removes features not detected in ≥ `SAMPLE_DETECTION_LIMIT` of biological samples
+9. Zero variance — removes features with no variation across samples
+10. Per-batch detection (absolute) — removes features with fewer than `MIN_BATCH_DETECTION` real observations in any batch
+11. Per-batch detection (fraction) — removes features detected in less than `MIN_BATCH_DETECTION_FRAC` of a batch's samples, in more than (1 − `MIN_BATCH_PASS_FRAC`) of batches (disabled by default)
+12. QC-RSD filter — removes features whose QC robust RSD (MAD/median) exceeds `QC_RSD_FILTER` in ≥ 50% of the batches where it can be evaluated (disabled by default)
 
 Sample removals are listed per batch in `batch_summary.csv`; feature counts after each step are in `prefilter_log.csv`.
 
-To find a batch that removes many features in steps 9–10, each step logs a per-batch table and writes it to `intermediates/batch_detection_filter.csv`. Over the features that step removed:
+The batch rules (step 6) always write `intermediates/batch_qc.csv`, even when nothing is flagged: per batch `n_injections`, `n_samples`, `n_removed`, `removed_frac`, `median_detection_pct`, `detection_mads_below`, `flag_reason` and `removed`. The log prints the across-batch median and MAD. Start with `BATCH_QC_REMOVE=FALSE` to see where each batch lands before removing anything. `batch_summary.csv` repeats the result as `batch_flag` and `batch_removed`; a removed batch keeps its row there with zero counts.
+
+To find a batch that removes many features in steps 10–11, each step logs a per-batch table and writes it to `intermediates/batch_detection_filter.csv`. Over the features that step removed:
 
 - `failed`: features that missed the bar in this batch. A feature failing in several batches counts in each.
 - `failed_alone`: features that missed the bar in this batch and in no other. Features removed = sum of `failed_alone` + features failing in 2 or more batches (both totals are in the log).
 - `n_injections` (Samples, QC and ltQC in that batch, which are what the filter counts), `median_sample_detection_pct`: few injections or low detection explain a high `failed`.
 - `drop_order`, `features_regained`, `features_kept_after_drop`: up to 10 batches to drop, in order, to keep the most features, with the running total. Batches that fail the same features together can show +0 until their partner is dropped. This is computed for this filter only, so treat it as a pointer to the batches driving the removal, not an exact count.
 
-The log warns when a step removes more than half of the features. `batch_summary.csv` has the totals over both steps as `n_features_failed` and `n_features_failed_alone`. If a batch is the problem, remove it (for XCMS input, mark its samples `exclude_for_downstream`) instead of loosening the filters.
+The log warns when a step removes more than half of the features. `batch_summary.csv` has the totals over both steps as `n_features_failed` and `n_features_failed_alone`. If a batch is the problem, tighten the batch rules or remove it by hand (for XCMS input, mark its samples `exclude_for_downstream`) instead of loosening the filters.
 
 ## Sample types
 

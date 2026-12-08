@@ -142,7 +142,7 @@ combat_correct <- function(combined, mean_only = "auto", par_prior = "auto", obs
   # as.character() first: colData's Batch column can be a factor carrying
   # stale levels for batches that have since lost every one of their
   # samples (MIN_SAMPLE_DETECTION/MIN_QC_SAMPLE_DETECTION/outlier removal/
-  # MAX_BATCH_MISSINGNESS can each empty a batch entirely). as.factor() on
+  # the batch rules can each empty a batch entirely). as.factor() on
   # an already-factor column is a no-op and keeps those empty levels,
   # giving model.matrix(~-1+batch) an all-zero column -- that's what made
   # ComBat's design matrix exactly singular. Going through character

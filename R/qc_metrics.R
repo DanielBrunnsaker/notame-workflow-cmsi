@@ -222,6 +222,63 @@ batch_drop_gain <- function(fail, pass_frac = 1, max_steps = 10) {
   out
 }
 
+# Batch rules, run after the sample-level removals and before the
+# detection-based feature filters, so a bad batch is gone before it can
+# remove features. A batch is flagged when:
+#   1. its median per-injection detection rate is more than mad_k MADs below
+#      the median across batches (one-sided; R's mad() is SD-scaled, so k
+#      reads like a z-score -- 2.5 per Leys et al. 2013). Skipped with fewer
+#      than min_batches batches or a zero MAD;
+#   2. more than max_removed_frac of its injections were removed by the
+#      sample checks (IN_SAMPLE_QC, detection rate, QC outliers);
+#   3. fewer than min_samples biological samples remain.
+# mad_k = 0, max_removed_frac = 1 and min_samples = 0 switch a rule off.
+# `det` = detected matrix (features x injections) of `se`; `n_removed` =
+# named vector, injections removed per batch. Returns one row per batch with
+# the metrics and `flag_reason` (NA = passes); the across-batch median and
+# MAD are attributes.
+batch_qc_table <- function(se, det, n_removed, mad_k = 2.5, max_removed_frac = 0.5,
+                           min_samples = 10, min_batches = 5) {
+  cd    <- as.data.frame(colData(se))
+  batch <- as.character(cd$Batch)
+  inj   <- cd$QC %in% c("Sample", "QC", "ltQC")
+  n_removed <- n_removed[n_removed > 0]
+  batches   <- union(unique(batch[inj]), names(n_removed))
+  rate      <- colMeans(det)
+  count_in  <- function(keep) vapply(batches, function(b) sum(keep & batch == b), integer(1), USE.NAMES = FALSE)
+
+  out <- data.frame(Batch = batches, n_injections = count_in(inj), n_samples = count_in(cd$QC == "Sample"),
+                    stringsAsFactors = FALSE)
+  out$n_removed <- as.integer(ifelse(batches %in% names(n_removed), n_removed[batches], 0L))
+  out$removed_frac <- round(out$n_removed / (out$n_injections + out$n_removed), 3)
+  out$median_detection_pct <- vapply(batches, function(b) {
+    i <- inj & batch == b
+    if (any(i)) round(100 * median(rate[i]), 1) else NA_real_
+  }, numeric(1), USE.NAMES = FALSE)
+
+  x   <- out$median_detection_pct
+  med <- median(x, na.rm = TRUE)
+  s   <- mad(x, na.rm = TRUE)
+  usable <- sum(!is.na(x)) >= min_batches && is.finite(s) && s > 0
+  out$detection_mads_below <- if (usable) round((med - x) / s, 2) else NA_real_
+
+  flag <- function(on, cond, txt) if (on) ifelse(!is.na(cond) & cond, txt, NA_character_) else rep(NA_character_, nrow(out))
+  r1 <- flag(mad_k > 0 && usable, out$detection_mads_below > mad_k,
+             sprintf("median detection %.1f%% is %.1f MADs below the across-batch median (%.1f%%)",
+                     x, out$detection_mads_below, med))
+  r2 <- flag(max_removed_frac < 1, out$removed_frac > max_removed_frac,
+             sprintf("%d of %d injections removed by sample checks", out$n_removed, out$n_injections + out$n_removed))
+  r3 <- flag(min_samples > 0, out$n_samples < min_samples,
+             sprintf("%d biological samples left (< %d)", out$n_samples, as.integer(min_samples)))
+  out$flag_reason <- apply(cbind(r1, r2, r3), 1, function(r)
+    if (all(is.na(r))) NA_character_ else paste(r[!is.na(r)], collapse = "; "))
+
+  attr(out, "detection_median") <- med
+  attr(out, "detection_mad")    <- s
+  attr(out, "detection_usable") <- usable
+  out
+}
+
 report_sample_detection <- function(se, file = NULL, detected = NULL) {
   mat <- assay(se, 1)
   cd  <- as.data.frame(colData(se))

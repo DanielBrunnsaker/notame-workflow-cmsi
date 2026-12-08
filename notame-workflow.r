@@ -97,7 +97,16 @@ Sample removal (before correction)
   MIN_SAMPLE_DETECTION    Same floor for biological samples (0 = off)      [0.10]
   QC_OUTLIER_MAD_K        PCA (log2) outlier rule for QC/ltQC (0 = off)    [5]
   QC_OUTLIER_MIN_N        Min group size per batch for that check          [3]
-  MAX_BATCH_MISSINGNESS   Drop a whole batch above this Sample missingness [off]
+
+Batch rules (after sample removal, before feature filters; see batch_qc.csv)
+  BATCH_DETECTION_MAD_K   Flag a batch whose median injection detection is
+                          more than k MADs below the across-batch median
+                          (0 = off)                                        [2.5]
+  MAX_BATCH_REMOVED_FRAC  Flag a batch that lost more than this fraction of
+                          its injections to sample removal (1 = off)       [0.5]
+  MIN_BATCH_SAMPLES       Flag a batch with fewer biological samples left
+                          (0 = off)                                        [10]
+  BATCH_QC_REMOVE         TRUE = remove flagged batches, FALSE = flag only [TRUE]
 
 Feature filters (before correction)
   BLANK_RATIO             Remove if mean(Sample) <= ratio x mean(Blank)    [none]
@@ -219,8 +228,13 @@ QC_OUTLIER_MIN_N        <- as.integer(get_env("QC_OUTLIER_MIN_N", "3"))
 MIN_BATCH_DETECTION     <- as.integer(get_env("MIN_BATCH_DETECTION", "1"))
 MIN_BATCH_DETECTION_FRAC <- as.numeric(get_env("MIN_BATCH_DETECTION_FRAC", "0"))
 MIN_BATCH_PASS_FRAC     <- as.numeric(get_env("MIN_BATCH_PASS_FRAC", "1.0"))
-max_batch_miss_env      <- get_env("MAX_BATCH_MISSINGNESS", "")
-MAX_BATCH_MISSINGNESS   <- if (max_batch_miss_env == "") NA_real_ else as.numeric(max_batch_miss_env)
+BATCH_DETECTION_MAD_K   <- suppressWarnings(as.numeric(get_env("BATCH_DETECTION_MAD_K", "2.5")))
+MAX_BATCH_REMOVED_FRAC  <- suppressWarnings(as.numeric(get_env("MAX_BATCH_REMOVED_FRAC", "0.5")))
+MIN_BATCH_SAMPLES       <- suppressWarnings(as.integer(get_env("MIN_BATCH_SAMPLES", "10")))
+BATCH_QC_REMOVE         <- as.logical(get_env("BATCH_QC_REMOVE", "TRUE"))
+if (get_env("MAX_BATCH_MISSINGNESS", "") != "")
+  stop("MAX_BATCH_MISSINGNESS has been replaced by the batch rules (BATCH_DETECTION_MAD_K, ",
+       "MAX_BATCH_REMOVED_FRAC, MIN_BATCH_SAMPLES, BATCH_QC_REMOVE) -- see --help; remove it from your settings.")
 RSD_THRESHOLD <- as.numeric(get_env("RSD_THRESHOLD", "0.30"))
 
 # Correction methods: each CORRECTION_METHODS entry is a "drift:basis:batch"
@@ -311,7 +325,8 @@ run_preflight_checks(
   min_qc_sample_detection = MIN_QC_SAMPLE_DETECTION, min_sample_detection = MIN_SAMPLE_DETECTION,
   min_batch_detection = MIN_BATCH_DETECTION,
   min_batch_detection_frac = MIN_BATCH_DETECTION_FRAC, min_batch_pass_frac = MIN_BATCH_PASS_FRAC,
-  max_batch_missingness = MAX_BATCH_MISSINGNESS, qc_outlier_mad_k = QC_OUTLIER_MAD_K,
+  batch_detection_mad_k = BATCH_DETECTION_MAD_K, max_batch_removed_frac = MAX_BATCH_REMOVED_FRAC,
+  min_batch_samples = MIN_BATCH_SAMPLES, batch_qc_remove = BATCH_QC_REMOVE, qc_outlier_mad_k = QC_OUTLIER_MAD_K,
   qc_outlier_min_n = QC_OUTLIER_MIN_N,
   rsd_threshold = RSD_THRESHOLD, ruv_k = RUV_K, serrf_num = SERRF_NUM, loess_qc_span = LOESS_QC_SPAN,
   loess_sample_span = LOESS_SAMPLE_SPAN, drift_sample_min_obs = DRIFT_SAMPLE_MIN_OBS,
@@ -568,6 +583,38 @@ if (QC_OUTLIER_MAD_K > 0) {
   }
 }
 
+# Batch rules (see batch_qc_table()): after the sample-level removals above,
+# before the detection-based feature filters below, so a bad batch is gone
+# before it can remove features. Always computed and written to
+# batch_qc.csv; BATCH_QC_REMOVE=FALSE flags failing batches without removing
+# them. Removed injections counted per batch: IN_SAMPLE_QC exclusions (from
+# the converter) plus the detection-rate and outlier removals above.
+rl_now  <- if (length(removed_log) > 0) do.call(rbind, removed_log) else NULL
+excl_qc <- convert_result$excluded
+excl_qc <- if (!is.null(excl_qc)) excl_qc[startsWith(excl_qc$reason, "sample QC"), , drop = FALSE] else NULL
+removed_by_batch <- c(if (!is.null(rl_now)) as.character(rl_now$Batch),
+                      if (!is.null(excl_qc)) as.character(excl_qc$batch_plate))
+removed_by_batch <- if (length(removed_by_batch) > 0) c(table(removed_by_batch)) else integer(0)
+batch_qc <- batch_qc_table(data, detected_matrix(data, DETECTED_MASK), removed_by_batch,
+                           mad_k = BATCH_DETECTION_MAD_K, max_removed_frac = MAX_BATCH_REMOVED_FRAC,
+                           min_samples = MIN_BATCH_SAMPLES)
+batch_qc$removed <- BATCH_QC_REMOVE & !is.na(batch_qc$flag_reason)
+message(sprintf("==> Batch rules: median per-injection detection across batches %.1f%%, MAD %.1f%%%s",
+                attr(batch_qc, "detection_median"), attr(batch_qc, "detection_mad"),
+                if (!attr(batch_qc, "detection_usable")) " (detection rule skipped: < 5 batches or zero MAD)" else ""))
+flagged_batches <- batch_qc$Batch[!is.na(batch_qc$flag_reason)]
+if (length(flagged_batches) > 0) {
+  message("==> ", if (BATCH_QC_REMOVE) "Removing " else "Flagging (BATCH_QC_REMOVE=FALSE, kept) ",
+          length(flagged_batches), " batch(es):")
+  for (b in flagged_batches)
+    message("    ", b, " -- ", batch_qc$flag_reason[batch_qc$Batch == b])
+  if (BATCH_QC_REMOVE)
+    data <- data[, !(as.character(colData(data)$Batch) %in% flagged_batches)]
+} else {
+  message("==> Batch rules: no batch flagged")
+}
+write.csv(batch_qc, file.path(interdir, "batch_qc.csv"), row.names = FALSE)
+
 # QC detection filter (notame's flag_detection(), run on a copy where
 # gap-filled values are blanked so they don't count as detected)
 det_view <- data
@@ -603,8 +650,8 @@ n_after_zerovar <- nrow(data)
 # losing correction for an otherwise perfectly fine feature. MIN_BATCH_PASS_FRAC
 # exists to tolerate a batch being weak for a feature, not absent; keeping
 # this filter unconditional is what prevents "weak" sliding into "absent".
-# See MAX_BATCH_MISSINGNESS below for removing a consistently bad batch
-# outright instead, if that's the better fix for a specific batch.
+# A consistently bad batch is removed earlier by the batch rules (see
+# batch_qc_table()), before it can remove features here.
 # Per-batch attribution of the two filters below: logged, written to
 # batch_detection_filter.csv, and summed into batch_summary.csv
 # (n_features_failed / n_features_failed_alone), so a batch that removes most
@@ -739,7 +786,7 @@ report_sample_detection(data, file = file.path(interdir, "sample_detection_rate.
 # row even though it's otherwise absent from the final, filtered `data`.
 rl           <- if (length(removed_log) > 0) do.call(rbind, removed_log) else
                   data.frame(Batch = character(0), QC_type = character(0), reason = character(0))
-all_batches  <- union(bq$Batch, unique(rl$Batch))
+all_batches  <- union(union(bq$Batch, unique(rl$Batch)), batch_qc$Batch)
 count_removed_by_type <- function(type) {
   counts <- table(factor(rl$Batch[rl$QC_type == type], levels = all_batches))
   setNames(as.integer(counts), all_batches)
@@ -771,6 +818,10 @@ veto_sum <- function(col) {
 }
 bq$n_features_failed       <- veto_sum("failed")[bq$Batch]
 bq$n_features_failed_alone <- veto_sum("failed_alone")[bq$Batch]
+# Batch rules (batch_qc.csv has the metrics behind each flag). A removed
+# batch keeps its row here with zero counts.
+bq$batch_flag    <- batch_qc$flag_reason[match(bq$Batch, batch_qc$Batch)]
+bq$batch_removed <- bq$Batch %in% batch_qc$Batch[batch_qc$removed]
 if (!is.null(batch_veto))
   write.csv(batch_veto, file.path(interdir, "batch_detection_filter.csv"), row.names = FALSE)
 
@@ -781,25 +832,6 @@ cat("\n--- Batch quality summary (with pre-correction removals) ---\n")
 print(bq, row.names = FALSE)
 
 write.csv(bq, file.path(interdir, "batch_summary.csv"), row.names = FALSE)
-
-# Optional whole-batch removal: a batch whose Sample-cell missingness (the
-# same missingness_pct just computed above, on the final filtered feature
-# set) exceeds MAX_BATCH_MISSINGNESS is removed entirely. Deliberately runs
-# after MIN_BATCH_PASS_FRAC's relaxed per-batch detection filter, so this
-# batch's own missingness is judged on a feature set it hasn't already
-# distorted by vetoing features elsewhere. The removal is recorded in
-# batch_summary.csv (a `removed` column) rather than silently dropped;
-# feature filtering above is NOT re-run afterward -- see --help.
-if (!is.na(MAX_BATCH_MISSINGNESS)) {
-  bad_batches <- bq$Batch[!is.na(bq$missingness_pct) & bq$missingness_pct > MAX_BATCH_MISSINGNESS * 100]
-  bq$removed  <- bq$Batch %in% bad_batches
-  if (length(bad_batches) > 0) {
-    message("==> Removing ", length(bad_batches), " batch(es) with Sample missingness > ",
-            round(MAX_BATCH_MISSINGNESS * 100), "%: ", paste(bad_batches, collapse = ", "))
-    data <- data[, !(as.character(colData(data)$Batch) %in% bad_batches)]
-  }
-  write.csv(bq, file.path(interdir, "batch_summary.csv"), row.names = FALSE)
-}
 
 # Run parameters, kept as a data.frame so the same values can be written to
 # run_parameters.txt and embedded in each method's Settings sheet. Built from

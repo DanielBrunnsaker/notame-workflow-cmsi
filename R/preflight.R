@@ -95,7 +95,9 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
                                   qc_detection_limit, sample_detection_limit,
                                   low_int_filter_frac, low_int_percentile,
                                   min_qc_sample_detection, min_sample_detection, min_batch_detection,
-                                  min_batch_detection_frac, min_batch_pass_frac, max_batch_missingness,
+                                  min_batch_detection_frac, min_batch_pass_frac,
+                                  batch_detection_mad_k = 2.5, max_batch_removed_frac = 0.5,
+                                  min_batch_samples = 10L, batch_qc_remove = TRUE,
                                   qc_outlier_mad_k, qc_outlier_min_n,
                                   rsd_threshold, ruv_k, serrf_num, loess_qc_span,
                                   loess_sample_span, drift_sample_min_obs,
@@ -227,7 +229,9 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
   problems <- check_numeric(problems, "MIN_BATCH_DETECTION",    min_batch_detection,    min = 0)
   problems <- check_numeric(problems, "MIN_BATCH_DETECTION_FRAC", min_batch_detection_frac, min = 0, max = 1)
   problems <- check_numeric(problems, "MIN_BATCH_PASS_FRAC",    min_batch_pass_frac,    min = 0, max = 1)
-  problems <- check_numeric(problems, "MAX_BATCH_MISSINGNESS",  max_batch_missingness,  min = 0, max = 1, allow_na = TRUE)
+  problems <- check_numeric(problems, "BATCH_DETECTION_MAD_K",  batch_detection_mad_k,  min = 0)
+  problems <- check_numeric(problems, "MAX_BATCH_REMOVED_FRAC", max_batch_removed_frac, min = 0, max = 1)
+  problems <- check_numeric(problems, "MIN_BATCH_SAMPLES",      min_batch_samples,      min = 0)
   problems <- check_numeric(problems, "RUV_K",                  ruv_k,                  min = 1)
   problems <- check_numeric(problems, "SERRF_NUM",               serrf_num,              min = 1)
   problems <- check_numeric(problems, "DRIFT_SAMPLE_MIN_OBS",    drift_sample_min_obs,   min = 4)
@@ -271,6 +275,7 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
   if (is.na(save_pre_correction_plots)) problems <- c(problems, "SAVE_PRE_CORRECTION_PLOTS must be TRUE or FALSE")
   if (is.na(force_reconvert))           problems <- c(problems, "FORCE_RECONVERT must be TRUE or FALSE")
   if (is.na(drift_hybrid_validate))     problems <- c(problems, "DRIFT_HYBRID_VALIDATE must be TRUE or FALSE")
+  if (is.na(batch_qc_remove))           problems <- c(problems, "BATCH_QC_REMOVE must be TRUE or FALSE")
 
   # Runtime
   problems <- check_numeric(problems, "N_CORES", n_cores, min = 1)

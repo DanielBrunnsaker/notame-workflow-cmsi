@@ -64,6 +64,19 @@ g <- batch_drop_gain(cbind(B1 = c(TRUE, TRUE, FALSE), B2 = c(TRUE, TRUE, FALSE),
 check("batch_drop_gain finds batches that only help together",
       identical(g$features_regained, c(0L, 2L)) && g$features_kept[2] == 3L)
 
+# Batch rules: B6 detects 30% vs ~80% elsewhere, B2 lost 20 of 32 injections,
+# B5 has only 5 samples.
+nb    <- c(B1 = 12, B2 = 12, B3 = 12, B4 = 12, B5 = 5, B6 = 12)
+batch <- rep(names(nb), nb)
+se    <- make_se(matrix(1, 10, length(batch)), rep("Sample", length(batch)), batch)
+det   <- sapply(c(B1 = 8, B2 = 7, B3 = 8, B4 = 9, B5 = 8, B6 = 3)[batch], function(n) seq_len(10) <= n)
+colnames(det) <- colnames(se)
+bt <- batch_qc_table(se, det, c(B2 = 20L, B3 = 2L))
+check("batch rules flag low detection (B6), too many removed (B2), too few samples (B5)",
+      identical(bt$Batch[!is.na(bt$flag_reason)], c("B2", "B5", "B6")))
+bt <- batch_qc_table(se, det, c(B2 = 20L, B3 = 2L), mad_k = 0, max_removed_frac = 1, min_samples = 0)
+check("batch rules: each rule can be switched off", all(is.na(bt$flag_reason)))
+
 # ── Drift correction ────────────────────────────────────────────────────────
 set.seed(1)
 n <- 30; inj <- 1:n
