@@ -100,7 +100,7 @@ Sample removal (before correction)
 Batch rules (after sample removal, before feature filters; see batch_qc.csv)
   BATCH_MISSING_MAD_K     Flag a batch whose median missingness per sample
                           (no value, even after gap-filling) is more than
-                          k MADs above the across-batch median (0 = off)   [2.5]
+                          k MADs above the across-batch median (0 = off)   [5]
   MAX_BATCH_REMOVED_FRAC  Flag a batch that lost more than this fraction of
                           its injections, counting sheet exclusions,
                           IN_SAMPLE_QC and sample removal (1 = off)        [1]
@@ -234,7 +234,7 @@ QC_OUTLIER_MIN_N        <- as.integer(get_env("QC_OUTLIER_MIN_N", "3"))
 MIN_BATCH_DETECTION     <- as.integer(get_env("MIN_BATCH_DETECTION", "2"))
 MIN_BATCH_DETECTION_FRAC <- as.numeric(get_env("MIN_BATCH_DETECTION_FRAC", "0"))
 MIN_BATCH_PASS_FRAC     <- as.numeric(get_env("MIN_BATCH_PASS_FRAC", "1.0"))
-BATCH_MISSING_MAD_K     <- suppressWarnings(as.numeric(get_env("BATCH_MISSING_MAD_K", "2.5")))
+BATCH_MISSING_MAD_K     <- suppressWarnings(as.numeric(get_env("BATCH_MISSING_MAD_K", "5")))
 MAX_BATCH_REMOVED_FRAC  <- suppressWarnings(as.numeric(get_env("MAX_BATCH_REMOVED_FRAC", "1")))
 MIN_BATCH_SAMPLES       <- suppressWarnings(as.integer(get_env("MIN_BATCH_SAMPLES", "10")))
 BATCH_QC_REMOVE         <- as.logical(get_env("BATCH_QC_REMOVE", "TRUE"))

@@ -96,7 +96,7 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
                                   low_int_filter_frac, low_int_percentile,
                                   min_qc_sample_detection, min_sample_detection, min_batch_detection,
                                   min_batch_detection_frac, min_batch_pass_frac,
-                                  batch_missing_mad_k = 2.5, max_batch_removed_frac = 1,
+                                  batch_missing_mad_k = 5, max_batch_removed_frac = 1,
                                   min_batch_samples = 10L, batch_qc_remove = TRUE,
                                   qc_outlier_mad_k, qc_outlier_min_n,
                                   rsd_threshold, d_ratio_threshold = 0.5, qc_reference = "QC", ruv_k, serrf_num, loess_qc_span,

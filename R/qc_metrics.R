@@ -228,7 +228,8 @@ batch_drop_gain <- function(fail, pass_frac = 1, max_steps = 10) {
 #   1. its median missingness per biological sample (share of features with
 #      no value at all; gap-filled values count as present) is more than
 #      mad_k MADs above the median across batches (one-sided; R's mad() is
-#      SD-scaled, so k reads like a z-score -- 2.5 per Leys et al. 2013).
+#      SD-scaled, so k reads like a z-score; 5 by default, lenient on purpose so
+#      only clearly broken batches go -- Leys et al. 2013 suggest 2.5 for outliers).
 #      Missing values in the final table are the usual data-quality measure
 #      (as in the 80% rule); biological samples only, because batches differ
 #      in how many pooled QCs they have and QCs have fewer missing values.
@@ -240,7 +241,7 @@ batch_drop_gain <- function(fail, pass_frac = 1, max_steps = 10) {
 # `n_removed` = named vector, injections removed per batch. Returns one row
 # per batch with the metrics and `flag_reason` (NA = passes); the
 # across-batch median and MAD are attributes.
-batch_qc_table <- function(se, n_removed, mad_k = 2.5, max_removed_frac = 1,
+batch_qc_table <- function(se, n_removed, mad_k = 5, max_removed_frac = 1,
                            min_samples = 10, min_batches = 5) {
   cd    <- as.data.frame(colData(se))
   batch <- as.character(cd$Batch)
