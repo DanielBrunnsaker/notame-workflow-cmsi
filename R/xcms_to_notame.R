@@ -28,8 +28,9 @@
 #   Batch           <- sample sheet's `batch_plate` column, used as-is (not
 #                      `batch` — a nominal batch can span multiple plates,
 #                      and correction should key off that finer grouping)
-#   Injection_order <- global rank of (batch_plate, injection_order), batches
-#                      in natural order (B2 before B10)
+#   Injection_order <- the sheet's injection_order as-is when it is unique
+#                      (study-wide); otherwise rank of (batch_plate in natural
+#                      order, injection_order) -- see sheet_run_order()
 #   QC              <- sample_type mapped via DEFAULT_XCMS_SAMPLE_TYPE_MAP,
 #                      falling back to "Sample" for anything unrecognized
 #   Original_name   <- sample sheet's `sample_label` column, used as-is
@@ -165,14 +166,11 @@ xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
 
   sheet <- sheet[match(sample_cols, sheet$sample_label), , drop = FALSE]  # align to sample_cols order
 
-  # Global run order: rank by (batch_plate in natural order, injection_order)
-  # -- see global_run_order() in R/notame_format.R. Robust whether
-  # injection_order is locally- or globally-scoped in the sheet.
   injection_order <- suppressWarnings(as.numeric(sheet$injection_order))
   if (any(is.na(injection_order)))
     stop("sample_sheet has missing/non-numeric injection_order for: ",
          paste(sheet$sample_label[is.na(injection_order)], collapse = ", "))
-  run_order <- global_run_order(sheet$batch_plate, injection_order)
+  run_order <- sheet_run_order(sheet$batch_plate, injection_order)
 
   qc_type       <- ifelse(sheet$sample_type %in% names(type_map), type_map[sheet$sample_type], "Sample")
   original_name <- sheet$sample_label  # unique by construction (checked above)
@@ -282,6 +280,22 @@ sample_qc_rule <- function(path, labels, type, th) {
            sprintf("sample QC: Sample injection_ratio %.2f < %.2f and retention-time shift flagged",
                    ratio, th$sample_weak))
   r
+}
+
+# Run order from the sample sheet. A study-wide injection_order (unique across
+# the samples being processed, e.g. from the mzML acquisition time) is the
+# ground truth and is used as-is: batches follow acquisition order, and gaps
+# (washes, blanks or excluded injections not in the data) keep their real
+# spacing in the drift fits. One that restarts per batch can't order the
+# batches, so they go in natural batch_plate order (global_run_order()).
+sheet_run_order <- function(batch, injection_order) {
+  if (!anyDuplicated(injection_order)) {
+    message("==> Run order: injection_order is unique across batches -- used as-is (acquisition order)")
+    return(injection_order)
+  }
+  message("==> Run order: injection_order repeats across batches -- batches ordered by batch_plate name, ",
+          "then injection_order within each")
+  global_run_order(batch, injection_order)
 }
 
 # Optional detection table (IN_DETECTED_TABLE): a `feature` column plus one

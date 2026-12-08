@@ -183,7 +183,11 @@ are converted to minutes to match notame's `Average_Rt_min`.
 `batch_plate` (not `batch`) is used as the batch grouping for drift/batch
 correction, since a nominal batch can span multiple plates. `injection_order`
 must be numeric for every included row (the run stops and lists the rows
-otherwise). Rows are
+otherwise). If it is unique across the samples being processed (a study-wide
+order, e.g. from the mzML acquisition time), it is used as-is: batches follow
+acquisition order, and gaps keep their real spacing. If it restarts in each
+batch, batches are ordered by `batch_plate` name instead (`B2` before `B10`).
+The log says which was used. Rows are
 filtered to `include == TRUE` and to the requested `COLUMN`/`POLARITY`
 (case-insensitive); the run fails with a clear error if nothing matches. A
 row with `needs_review == TRUE` that's still included triggers a warning
@@ -564,7 +568,7 @@ Sample types are inferred from filenames. The following are recognised:
 
 ## Run order across batches
 
-Drift correction works within each batch, but some steps (WaveICA2.0, plots) use one run order across the whole study. Batches are put in acquisition order: by each batch's earliest file date for MSDIAL input, then by natural batch-name order (`B2` before `B10`); XCMS input uses natural `batch_plate` order. Within a batch, samples follow their injection number. In MSDIAL input, if a sample name repeats within a batch (a re-injection), its injection number is appended to `Original_name` so output columns stay unique.
+Drift correction works within each batch, but some steps (WaveICA2.0, plots) use one run order across the whole study. Batches are put in acquisition order: by each batch's earliest file date for MSDIAL input, then by natural batch-name order (`B2` before `B10`); XCMS input uses the sheet's `injection_order` as-is when it is unique across batches, and natural `batch_plate` order otherwise. Within a batch, samples follow their injection number. In MSDIAL input, if a sample name repeats within a batch (a re-injection), its injection number is appended to `Original_name` so output columns stay unique.
 
 ## Tests
 

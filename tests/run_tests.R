@@ -223,6 +223,10 @@ check("XCMS detection mask lines up by feature and sample name; gap-filled value
       identical(unname(detected_matrix(se_x[2:1, 3:1], xr$detected)),
                 rbind(c(FALSE, TRUE, TRUE), c(TRUE, FALSE, TRUE))))
 
+check("XCMS run order: a study-wide injection_order wins over batch names; a per-batch one falls back to names",
+      identical(suppressMessages(sheet_run_order(c("B10", "B10", "B2"), c(1, 2, 5))), c(1, 2, 5)) &&
+      identical(suppressMessages(sheet_run_order(c("B10", "B10", "B2"), c(1, 2, 1))), c(2L, 3L, 1L)))
+
 # ── IN_SAMPLE_QC rule ───────────────────────────────────────────────────────
 qcf <- tempfile(fileext = ".csv")
 write.csv(data.frame(sample_label = c("q_ok", "q_low", "q_shift", "s_low", "s_weak_shift", "s_weak", "b_shift"),
