@@ -85,12 +85,12 @@ Correction recipes
   CORRECTION_METHODS      Comma-separated drift:basis:batch recipes
                           [none:none:none,notame_spline:qc:ruv_s]
     drift:  none | loess | huber | spline | auto |
-            notame_spline | tiger (these two: basis=qc only;
-            tiger also QC_REFERENCE=QC only)
+            notame_spline (basis=qc only)
     basis:  none (iff drift=none) | qc | samples | hybrid
     batch:  none | combat | limma | ruv_s | waveica |
-            batchcorr* | pmp_qcrsc* | serrf*
-            (* handle drift themselves: require drift=none)
+            batchcorr* | pmp_qcrsc* | serrf* | tiger*
+            (* handle drift themselves: require drift=none;
+             tiger, pmp_qcrsc, batchcorr: QC_REFERENCE=QC only)
     e.g. loess:hybrid:combat, auto:hybrid:limma, none:none:pmp_qcrsc
     Which recipe for which data: README, section 'Choosing methods'
 

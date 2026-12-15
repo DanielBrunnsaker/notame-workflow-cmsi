@@ -241,8 +241,8 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
 
   # combat and limma run through HarmonizR (see harmonize_batches()).
   batch_used <- vapply(strsplit(correction_methods, ":"), function(x) x[length(x)], "")
-  if (any(startsWith(correction_methods, "tiger:")) && !requireNamespace("TIGERr", quietly = TRUE))
-    problems <- c(problems, "drift=tiger needs the TIGERr package (CRAN), which is not installed")
+  if ("tiger" %in% batch_used && !requireNamespace("TIGERr", quietly = TRUE))
+    problems <- c(problems, "batch=tiger needs the TIGERr package (CRAN), which is not installed")
   if (any(batch_used %in% c("combat", "limma")) && !requireNamespace("HarmonizR", quietly = TRUE))
     problems <- c(problems, "batch=combat/limma need the HarmonizR package (Bioconductor), which is not installed")
 

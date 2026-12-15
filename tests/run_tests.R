@@ -344,13 +344,15 @@ if (requireNamespace("HarmonizR", quietly = TRUE) && !is.na(parallel::detectCore
         diff(range(tapply(hc["f4", ], b, mean))) < 0.3 && diff(range(tapply(hl["f4", ], b, mean))) < 1e-8)
 } else cat("SKIP HarmonizR tests (package not installed or core count unavailable)\n")
 
-# ── drift=tiger ─────────────────────────────────────────────────────────────
-check("tiger needs basis=qc", length(check_method_spec_legality(parse_correction_method_spec("tiger:hybrid:none"))) == 1)
+# ── batch=tiger ─────────────────────────────────────────────────────────────
+legal <- function(r) length(check_method_spec_legality(parse_correction_method_spec(r))) == 0
+check("tiger corrects drift and batch in one step: none:none:tiger only", legal("none:none:tiger") &&
+      !legal("tiger:qc:none") && !legal("loess:qc:tiger"))
 check("tiger, pmp_qcrsc and batchcorr need one sQC pool for the study: refused with QC_REFERENCE=ltQC only",
-      grepl("^tiger:qc:combat, none:none:pmp_qcrsc, none:none:batchcorr:",
-            design_problems(c("none:none:none", "tiger:qc:combat", "none:none:pmp_qcrsc", "none:none:batchcorr",
+      grepl("^none:none:tiger, none:none:pmp_qcrsc, none:none:batchcorr:",
+            design_problems(c("none:none:none", "none:none:tiger", "none:none:pmp_qcrsc", "none:none:batchcorr",
                               "none:none:serrf", "none:none:waveica"), "ltQC")) &&
-      length(design_problems(c("tiger:qc:none", "none:none:pmp_qcrsc", "none:none:batchcorr"), "QC")) == 0)
+      length(design_problems(c("none:none:tiger", "none:none:pmp_qcrsc", "none:none:batchcorr"), "QC")) == 0)
 if (requireNamespace("TIGERr", quietly = TRUE)) {
   # Two batches, 8 sQC each; batch B reads 2x higher. Features share one
   # injection-level factor so TIGER finds correlated predictors.

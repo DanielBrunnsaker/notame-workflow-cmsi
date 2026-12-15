@@ -38,6 +38,20 @@ tiger_correct_feature <- function(j, ctx) {
 # min_qc: TIGER is nonlinear, so the caller passes the larger of
 # DRIFT_MIN_QC_PER_BATCH and DRIFT_MIN_QC_NONLINEAR (as for pmp_qcrsc).
 # Batches without QC support (qc_supports_batch()) are left uncorrected.
+# "atomic" entry for batch=tiger (BATCH_METHOD_REGISTRY): TIGER on all batches
+# at once, then RF imputation of the gaps. TIGER is nonlinear, so a batch
+# needs the larger of DRIFT_MIN_QC_PER_BATCH and DRIFT_MIN_QC_NONLINEAR sQC
+# (as for pmp_qcrsc).
+correct_tiger <- function(data, p) {
+  obs_mask <- !is.na(assay(data, 1))
+  message("==> Drift correction + batch correction (TIGER)")
+  out <- tiger_correct(data, min_qc = max(4L, p$min_qc_per_batch, p$min_qc_nonlinear),
+                       min_qc_coverage = p$min_qc_coverage, n_cores = p$n_cores)
+  message("==> Imputation (RF on corrected data)")
+  out <- rf_impute_corrected(out, obs_mask)
+  list(pre = out, post = out, obs_mask = obs_mask)
+}
+
 tiger_correct <- function(data, min_qc = 8L, min_qc_coverage = 0, n_cores = 1L) {
   suppressPackageStartupMessages(library(TIGERr))
   cd    <- as.data.frame(colData(data))

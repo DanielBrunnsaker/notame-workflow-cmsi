@@ -42,7 +42,7 @@ run_progress <- function(lines, recipes = character(0)) {
   recipe_steps <- lapply(recipes, function(r) {
     p <- parse_correction_method_spec(r)
     keep <- if (!is.list(p)) rep(TRUE, 4)
-            else c(p$drift != "none" || p$batch %in% c("pmp_qcrsc", "batchcorr"), p$batch != "none", TRUE, TRUE)
+            else c(p$drift != "none" || p$batch %in% c("pmp_qcrsc", "batchcorr", "tiger"), p$batch != "none", TRUE, TRUE)
     rbind(step(r, paste0("^# METHOD: ", toupper(r), "$"), r),
           step(c("Drift", "Batch", "Imputation", "Output"),
                c("^==> (Drift correction|Processing Batch|QC-based|QC-free|Applying selected|Within-batch drift|Pre-imputation)",
@@ -247,8 +247,7 @@ server <- function(input, output, session) {
   # Design B: no methods that line batches up on the sQC (design_problems()).
   observeEvent(input$qc_reference, {
     b <- identical(input$qc_reference, "ltQC")
-    updateSelectInput(session, "new_drift", choices = setdiff(VALID_DRIFT_METHODS, if (b) "tiger"))
-    updateSelectInput(session, "new_batch", choices = setdiff(VALID_BATCH_METHODS, if (b) c("pmp_qcrsc", "batchcorr")))
+    updateSelectInput(session, "new_batch", choices = setdiff(VALID_BATCH_METHODS, if (b) c("tiger", "pmp_qcrsc", "batchcorr")))
   })
   observeEvent(input$add_recipe, {
     r <- paste(input$new_drift, input$new_basis, input$new_batch, sep = ":")

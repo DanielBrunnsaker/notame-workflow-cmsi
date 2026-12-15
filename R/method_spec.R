@@ -4,16 +4,16 @@
 # which triples are legal, for both preflight and the main dispatch loop.
 # ─────────────────────────────────────────────────────────────────────────────
 
-VALID_DRIFT_METHODS <- c("none", "loess", "huber", "spline", "auto", "notame_spline", "tiger")
+VALID_DRIFT_METHODS <- c("none", "loess", "huber", "spline", "auto", "notame_spline")
 VALID_BASES         <- c("none", "qc", "samples", "hybrid")
 VALID_BATCH_METHODS <- c("none", "combat", "limma", "ruv_s", "batchcorr",
-                          "waveica", "pmp_qcrsc", "serrf")
+                          "waveica", "pmp_qcrsc", "serrf", "tiger")
 
 # Batch methods that correct drift and batch together ("atomic" in
 # BATCH_METHOD_REGISTRY), so a separate drift step first would be wasted or
-# wrong: they need drift = "none". waveica is not one: it can't see
-# within-batch drift, so it may follow a drift step (see run_waveica()).
-ATOMIC_BATCH_METHODS <- c("batchcorr", "pmp_qcrsc", "serrf")
+# wrong: they need drift = "none". waveica is not one: it removes much of the
+# drift too, but may follow a drift step (README: WaveICA).
+ATOMIC_BATCH_METHODS <- c("batchcorr", "pmp_qcrsc", "serrf", "tiger")
 
 # Parses one "drift:basis:batch" string; all 3 fields are required. Returns
 # list(drift=, basis=, batch=), or a character vector of problems (callers
@@ -31,8 +31,7 @@ parse_correction_method_spec <- function(spec) {
 # pool for the whole study (QC_REFERENCE=QC): pools made per batch
 # (QC_REFERENCE=ltQC) differ between batches, so lining them up is wrong.
 design_problems <- function(recipes, qc_reference) {
-  fields <- strsplit(recipes, ":")
-  on_sqc <- recipes[vapply(fields, function(f) f[1] == "tiger" || f[length(f)] %in% c("pmp_qcrsc", "batchcorr"),
+  on_sqc <- recipes[vapply(strsplit(recipes, ":"), function(f) f[length(f)] %in% c("tiger", "pmp_qcrsc", "batchcorr"),
                            logical(1))]
   if (!identical(qc_reference, "ltQC") || length(on_sqc) == 0) return(character(0))
   paste0(paste(on_sqc, collapse = ", "), ": tiger, pmp_qcrsc and batchcorr line batches up on the sQC, so they ",
@@ -64,7 +63,7 @@ check_method_spec_legality <- function(parsed, spec_label = NULL) {
     problems <- c(problems, paste0(prefix, "batch method '", parsed$batch, "' handles drift and batch ",
                                     "correction together internally -- drift method must be 'none', got '",
                                     parsed$drift, "'"))
-  if (parsed$drift %in% c("notame_spline", "tiger") && parsed$basis != "qc")
+  if (parsed$drift == "notame_spline" && parsed$basis != "qc")
     problems <- c(problems, paste0(prefix, "drift method '", parsed$drift, "' only supports basis='qc' ",
                                     "(no samples-based mode), got '", parsed$basis, "'"))
 

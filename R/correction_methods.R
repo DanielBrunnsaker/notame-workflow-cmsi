@@ -291,10 +291,11 @@ BATCH_METHOD_REGISTRY <- list(
                 eval_group = p$qc_reference, obs_mask = p$obs_mask)),
   pmp_qcrsc = list(kind = "atomic", fn = function(data, p)
     correct_pmp_qcrsc(data, min_qc = max(4L, p$min_qc_per_batch, p$min_qc_nonlinear))),
-  serrf     = list(kind = "atomic", fn = function(data, p) correct_serrf(data, num = p$serrf_num_eff, n_cores = p$n_cores))
+  serrf     = list(kind = "atomic", fn = function(data, p) correct_serrf(data, num = p$serrf_num_eff, n_cores = p$n_cores)),
+  tiger     = list(kind = "atomic", fn = function(data, p) correct_tiger(data, p))
 )
 
-# Runs one recipe: the drift step (R/drift_correction.R or tiger_correct()),
+# Runs one recipe: the drift step (R/drift_correction.R),
 # then the batch step from BATCH_METHOD_REGISTRY, then RF imputation. `params`
 # is the shared list of resolved settings from notame-workflow.r. Returns
 # list(pre, post, obs_mask, drift_log, batch_log); "atomic" methods return
@@ -326,11 +327,6 @@ run_correction <- function(data, drift_method = "none", basis = "none",
         min_qc_nonlinear = params$min_qc_nonlinear)
     drift_log <- auto_result$log
     combined <- merge_notame_sets(auto_result$batches, merge = "samples")
-  } else if (drift_method == "tiger") {
-    # All batches at once: the sQC target is study-wide.
-    message("==> Drift correction (TIGER)")
-    combined <- tiger_correct(data, min_qc = max(4L, params$min_qc_per_batch, params$min_qc_nonlinear),
-                              min_qc_coverage = params$min_qc_coverage, n_cores = params$n_cores)
   } else {
     drift_fn <- resolve_drift_fn(drift_method, basis)
     combined <- merge_notame_sets(
