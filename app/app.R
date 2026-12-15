@@ -22,6 +22,14 @@ ROOTS <- ROOTS[dir.exists(ROOTS)]
 if (length(ROOTS) == 0) ROOTS <- c(home = normalizePath("~"))
 PATH_ROWS <- SETTINGS[startsWith(SETTINGS$type, "file:") | SETTINGS$type == "dir", ]
 
+# The path picked with Browse, as plain text (NA if none). shinyFiles names it
+# by the browser's file index, and a named value reaches the browser as an
+# object: the field then showed "[object Object]".
+chosen_path <- function(sel, dir = FALSE, roots = ROOTS) {
+  p <- if (dir) parseDirPath(roots, sel) else parseFilePaths(roots, sel)$datapath
+  as.character(unname(p))[1]
+}
+
 # Where a run is, from its log: the pipeline's "==> " step messages and its
 # "# METHOD:" headers, matched in order. Steps within a recipe can be skipped
 # (not every recipe prints every one), the main steps and recipe starts not.
@@ -207,19 +215,12 @@ server <- function(input, output, session) {
     row <- PATH_ROWS[i, ]
     btn <- paste0("browse_", row$name)
     target <- if (row$group == "Run") row$name else paste0("set_", row$name)
-    if (row$type == "dir") {
-      shinyDirChoose(input, btn, roots = ROOTS)
-      observeEvent(input[[btn]], {
-        p <- parseDirPath(ROOTS, input[[btn]])
-        if (length(p)) updateTextInput(session, target, value = unname(p))
-      })
-    } else {
-      shinyFileChoose(input, btn, roots = ROOTS, filetypes = sub("^file:", "", row$type))
-      observeEvent(input[[btn]], {
-        p <- parseFilePaths(ROOTS, input[[btn]])$datapath
-        if (length(p)) updateTextInput(session, target, value = p[1])
-      })
-    }
+    if (row$type == "dir") shinyDirChoose(input, btn, roots = ROOTS)
+    else shinyFileChoose(input, btn, roots = ROOTS, filetypes = sub("^file:", "", row$type))
+    observeEvent(input[[btn]], {
+      p <- chosen_path(input[[btn]], dir = row$type == "dir")
+      if (!is.na(p)) updateTextInput(session, target, value = p)
+    })
   })
 
   # 1. Data: the input files of the chosen input type
