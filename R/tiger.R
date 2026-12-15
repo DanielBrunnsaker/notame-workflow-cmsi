@@ -31,13 +31,14 @@ tiger_correct_feature <- function(j, ctx) {
 # Per feature and batch, a random-forest ensemble learns each sQC's relative
 # error, (value - target) / target, from injection order and the 5-10 features
 # most correlated with it; each injection is divided by (1 + predicted error).
-# qc_reference "QC" (one pool for the study): one target per feature, so batch
-# levels are aligned too. "ltQC" (pools made per batch): a target per batch,
-# so drift only. ltQC are corrected but never trained on, so stay held out.
+# All sQC share one study-wide target per feature, so batch levels are aligned
+# too; this needs one sQC pool for the whole study (QC_REFERENCE=QC, enforced
+# by design_problems()). ltQC are corrected but never trained on, so stay held
+# out.
 # min_qc: TIGER is nonlinear, so the caller passes the larger of
 # DRIFT_MIN_QC_PER_BATCH and DRIFT_MIN_QC_NONLINEAR (as for pmp_qcrsc).
 # Batches without QC support (qc_supports_batch()) are left uncorrected.
-tiger_correct <- function(data, qc_reference = "QC", min_qc = 8L, min_qc_coverage = 0, n_cores = 1L) {
+tiger_correct <- function(data, min_qc = 8L, min_qc_coverage = 0, n_cores = 1L) {
   suppressPackageStartupMessages(library(TIGERr))
   cd    <- as.data.frame(colData(data))
   batch <- as.character(cd$Batch)
@@ -59,9 +60,7 @@ tiger_correct <- function(data, qc_reference = "QC", min_qc = 8L, min_qc_coverag
   names(X) <- paste0("f", seq_len(ncol(X)))   # syntactic names for randomForest's formula
   used  <- batch %in% batches
   train <- used & cd$QC == "QC"
-  type  <- if (identical(qc_reference, "ltQC")) paste0("QC_", batch) else rep("QC", length(batch))
-  message("  sQC targets: ", if (identical(qc_reference, "ltQC")) "per batch (drift only)"
-                             else "study-wide (drift and batch level)")
+  type  <- rep("QC", length(batch))
 
   ctx <- list(X = X, names = names(X), batch = batch, batches = batches, train = train, type = type,
               order = as.numeric(cd$Injection_order), seed = sample.int(1e9, 1),

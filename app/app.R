@@ -298,7 +298,8 @@ server <- function(input, output, session) {
               else c("IN_FEATURE_TABLE", "IN_SAMPLE_SHEET"))
     missing <- need[!nzchar(vapply(need, function(k) trimws(cfg[[k]] %||% ""), ""))]
     c(if (length(missing)) paste("Missing:", paste0(SETTINGS$label[match(missing, SETTINGS$name)], " (", missing, ")", collapse = ", ")),
-      if (length(recipes()) == 0) "Pick at least one recipe")
+      if (length(recipes()) == 0) "Pick at least one recipe",
+      design_problems(recipes(), input$qc_reference))
   })
   yaml_text <- reactive({
     paste0("# Written by the notame workflow GUI, ", format(Sys.time(), "%Y-%m-%d %H:%M"), "\n",

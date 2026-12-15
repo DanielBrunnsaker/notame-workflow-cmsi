@@ -327,10 +327,9 @@ run_correction <- function(data, drift_method = "none", basis = "none",
     drift_log <- auto_result$log
     combined <- merge_notame_sets(auto_result$batches, merge = "samples")
   } else if (drift_method == "tiger") {
-    # All batches at once: with QC_REFERENCE=QC the sQC target is study-wide.
+    # All batches at once: the sQC target is study-wide.
     message("==> Drift correction (TIGER)")
-    combined <- tiger_correct(data, qc_reference = params$qc_reference,
-                              min_qc = max(4L, params$min_qc_per_batch, params$min_qc_nonlinear),
+    combined <- tiger_correct(data, min_qc = max(4L, params$min_qc_per_batch, params$min_qc_nonlinear),
                               min_qc_coverage = params$min_qc_coverage, n_cores = params$n_cores)
   } else {
     drift_fn <- resolve_drift_fn(drift_method, basis)
@@ -694,9 +693,10 @@ select_waveica_params <- function(data, alpha_grid, t_grid, k_grid, wf, eval_gro
 
 # "complete"-kind entry for waveica: takes run_correction()'s
 # drift-corrected, LoD/2-imputed SE and returns it corrected, on raw scale
-# (WaveICA itself runs on log2, see run_waveica_once()). It never sees
-# injection order and tests per-batch means, so it can't remove within-batch
-# drift: pair it with a drift step if needed.
+# (WaveICA itself runs on log2, see run_waveica_once()). The wavelet step runs
+# along injection order and the components tied to the batch labels are
+# removed, so within-batch drift that goes with the batch effect goes too
+# (README: none:none:waveica vs auto:hybrid:waveica).
 run_waveica <- function(combined, wf, alpha_grid, t_grid, k_grid, eval_group,
                         obs_mask = NULL) {
   suppressPackageStartupMessages(library(WaveICA))

@@ -85,7 +85,8 @@ Correction recipes
   CORRECTION_METHODS      Comma-separated drift:basis:batch recipes
                           [none:none:none,notame_spline:qc:ruv_s]
     drift:  none | loess | huber | spline | auto |
-            notame_spline | tiger (these two: basis=qc only)
+            notame_spline | tiger (these two: basis=qc only;
+            tiger also QC_REFERENCE=QC only)
     basis:  none (iff drift=none) | qc | samples | hybrid
     batch:  none | combat | limma | ruv_s | waveica |
             batchcorr* | pmp_qcrsc* | serrf*

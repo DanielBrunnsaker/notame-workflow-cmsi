@@ -119,8 +119,8 @@ recipe_cautions <- function(recipe, qc_reference = "QC", randomised = TRUE, inco
     out <- c(out, "lines batches up on the samples, so it also removes biology that differs between batches")
   if (!randomised && p$basis == "samples")
     out <- c(out, "fits drift on the samples, so it needs a randomised run order")
-  if (identical(qc_reference, "ltQC") && p$batch %in% c("pmp_qcrsc", "batchcorr"))
-    out <- c(out, "lines up per-batch sQC pools, which only equalises batch means")
+  if (identical(qc_reference, "ltQC") && (p$drift == "tiger" || p$batch %in% c("pmp_qcrsc", "batchcorr")))
+    out <- c(out, "lines batches up on the sQC, so it needs one sQC pool for the whole study (design A); the run stops with design B")
   if (incomplete && (p$basis == "qc" || p$drift %in% c("notame_spline", "tiger") || p$batch == "pmp_qcrsc"))
     out <- c(out, "leaves batches without enough sQC uncorrected")
   if (incomplete && p$batch %in% c("serrf", "batchcorr"))
@@ -136,12 +136,12 @@ recipe_advice <- function(qc_reference = "QC", randomised = TRUE, incomplete = F
   design <- if (identical(qc_reference, "ltQC")) "B" else "A"
   advice <- switch(paste(design, randomised),
     "A TRUE"  = list(start = "auto:hybrid:combat",
-                     compare = c("tiger:qc:none", "none:none:serrf", "auto:hybrid:waveica")),
+                     compare = c("tiger:qc:none", "none:none:serrf", "none:none:waveica")),
     "A FALSE" = list(start = "auto:hybrid:ruv_s",
                      compare = c("tiger:qc:none", "notame_spline:qc:ruv_s", "none:none:pmp_qcrsc")),
     "B TRUE"  = list(start = "auto:hybrid:combat",
-                     compare = c("tiger:qc:combat", "auto:hybrid:ruv_s", "auto:hybrid:waveica")),
-    "B FALSE" = list(start = "auto:hybrid:ruv_s", compare = "tiger:qc:ruv_s"))
+                     compare = c("auto:hybrid:ruv_s", "none:none:waveica")),
+    "B FALSE" = list(start = "auto:hybrid:ruv_s", compare = "notame_spline:qc:ruv_s"))
   advice$compare <- Filter(function(r) length(recipe_cautions(r, qc_reference, randomised, incomplete)) == 0,
                            advice$compare)
   advice

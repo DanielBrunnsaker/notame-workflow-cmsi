@@ -346,6 +346,11 @@ if (requireNamespace("HarmonizR", quietly = TRUE) && !is.na(parallel::detectCore
 
 # ── drift=tiger ─────────────────────────────────────────────────────────────
 check("tiger needs basis=qc", length(check_method_spec_legality(parse_correction_method_spec("tiger:hybrid:none"))) == 1)
+check("tiger, pmp_qcrsc and batchcorr need one sQC pool for the study: refused with QC_REFERENCE=ltQC only",
+      grepl("^tiger:qc:combat, none:none:pmp_qcrsc, none:none:batchcorr:",
+            design_problems(c("none:none:none", "tiger:qc:combat", "none:none:pmp_qcrsc", "none:none:batchcorr",
+                              "none:none:serrf", "none:none:waveica"), "ltQC")) &&
+      length(design_problems(c("tiger:qc:none", "none:none:pmp_qcrsc", "none:none:batchcorr"), "QC")) == 0)
 if (requireNamespace("TIGERr", quietly = TRUE)) {
   # Two batches, 8 sQC each; batch B reads 2x higher. Features share one
   # injection-level factor so TIGER finds correlated predictors.
@@ -355,12 +360,9 @@ if (requireNamespace("TIGERr", quietly = TRUE)) {
   lvl   <- exp(rnorm(24 * 2, 0, 0.1)) * ifelse(batch == "B", 2, 1)
   mat   <- outer(exp(rnorm(12, 8)), lvl) * exp(matrix(rnorm(12 * 48, 0, 0.02), 12))
   se    <- make_se(mat, type, batch, c(1:24, 1:24))
-  b_ratio <- function(qc_reference) {
-    m <- assay(suppressMessages(tiger_correct(se, qc_reference, min_qc = 5, min_qc_coverage = 0)), 1)
-    median(m[, batch == "B"] / rowMeans(m[, batch == "A"]))
-  }
-  check("tiger: study-wide sQC (QC_REFERENCE=QC) removes the batch offset", abs(b_ratio("QC") - 1) < 0.1)
-  check("tiger: per-batch sQC (QC_REFERENCE=ltQC) keeps the batch level", abs(b_ratio("ltQC") - 2) < 0.2)
+  m <- assay(suppressMessages(tiger_correct(se, min_qc = 5, min_qc_coverage = 0)), 1)
+  check("tiger: the study-wide sQC target removes the batch offset",
+        abs(median(m[, batch == "B"] / rowMeans(m[, batch == "A"])) - 1) < 0.1)
 }
 
 # ── batch=waveica ───────────────────────────────────────────────────────────

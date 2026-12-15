@@ -391,7 +391,8 @@ Two questions decide which recipes fit your data: how the QC are set up, and whe
 **Why B needs its own setting.** Pools made from different samples differ in composition, so the spread of sQC across batches is partly biology. Broadhurst et al. 2018 measure precision across "as many batches as there are pooled QCs from one source". With `QC_REFERENCE=ltQC`:
 
 - the study-wide RSD and D-ratio (and the `_rsdXX` files) come from the ltQC; sQC are compared only within their batch (`_batchrsdXX`);
-- `ruv_s` uses the ltQC as the between-batch replicate set and each batch's sQC as its own set, and `tiger` gives each batch's sQC its own target;
+- `ruv_s` uses the ltQC as the between-batch replicate set and each batch's sQC as its own set;
+- `tiger`, `pmp_qcrsc` and `batchcorr` are not allowed (the run stops): they line the batches up on the sQC, which needs one sQC pool for the whole study;
 - WaveICA searches score on the ltQC.
 
 Drift correction works the same in both, since it fits within a batch, where the pool is the same. `QC_DETECTION_LIMIT` always uses the sQC, since the pool represents the study samples. The ltQC metrics need ≥ 2 and ≥ 50% of a feature's ltQC values present; the log reports how many features have one.
@@ -408,11 +409,11 @@ Most batch methods line batches up on the samples themselves: they make every ba
 | `loess`, `huber`, `spline`, `auto` with `basis=qc`; `notame_spline` | — (fit on the sQC) | ✓ | ✓ each batch on its own pool | Batches without QC support stay uncorrected |
 | `loess`, `huber`, `spline`, `auto` with `basis=hybrid` | — (sQC; samples where QC are missing) | ✓ | ✓ | ✓ the samples fit is kept only if the batch's ltQC improve (needs ≥ 2 ltQC) |
 | `loess`, `huber`, `spline`, `auto` with `basis=samples` | — (fit on the samples) | Works, but ignores the QC | As A | For batches with no usable QC |
-| `tiger` | sQC (A); drift only (B) | ✓ `tiger:qc:none` | ✓ add a batch step: `tiger:qc:combat` | Batches without nonlinear QC support stay uncorrected |
+| `tiger` | sQC (one study-wide target) | ✓ `tiger:qc:none` | ✗ needs one sQC pool for the whole study (the run stops) | Batches without nonlinear QC support stay uncorrected |
 | **Batch step** | | | | |
 | `ruv_s` | QC: all sQC (A), the ltQC (B) | ✓ | ✓ | ⚠ a batch without replicates has nothing to anchor it |
-| `pmp_qcrsc` | sQC | ✓ | ⚠ per-batch pools are averages of their own batch, so this only equalises batch means | ⚠ batches below `DRIFT_MIN_QC_NONLINEAR` sQC stay raw |
-| `batchcorr` | sQC | ✓ | ⚠ as `pmp_qcrsc` | ✗ the run stops if a batch's QC fit fails |
+| `pmp_qcrsc` | sQC | ✓ | ✗ needs one sQC pool for the whole study (the run stops) | ⚠ batches below `DRIFT_MIN_QC_NONLINEAR` sQC stay raw |
+| `batchcorr` | sQC | ✓ | ✗ needs one sQC pool for the whole study (the run stops) | ✗ the run stops if a batch's QC fit fails |
 | `combat`, `limma` | Samples (batch means; ComBat also the spread) | ✓ | ✓ | ✓ |
 | `waveica` | Samples (components linked to batch) | ✓ | ✓ | ✓ |
 | `serrf` | Samples (batch medians); drift from the sQC | ✓ | ✓ | ✗ needs ≥ 2 sQC in every batch, else the run stops |
@@ -423,10 +424,10 @@ Put these in `CORRECTION_METHODS`, always with `none:none:none` as the uncorrect
 
 | Your data | Start with | Also compare | Don't use |
 |---|---|---|---|
-| A, randomised | `auto:hybrid:combat` | `tiger:qc:none`, `none:none:serrf`, `auto:hybrid:waveica` | — |
+| A, randomised | `auto:hybrid:combat` | `tiger:qc:none`, `none:none:serrf`, `none:none:waveica` | — |
 | A, not randomised | `auto:hybrid:ruv_s` | `tiger:qc:none`, `notame_spline:qc:ruv_s`, `none:none:pmp_qcrsc` | `combat`, `limma`, `waveica`, `serrf`, `basis=samples` |
-| B, randomised | `auto:hybrid:combat` | `tiger:qc:combat`, `auto:hybrid:ruv_s`, `auto:hybrid:waveica` | `pmp_qcrsc`, `batchcorr` |
-| B, not randomised | `auto:hybrid:ruv_s` | `tiger:qc:ruv_s` | The sample-based methods, `pmp_qcrsc`, `batchcorr` |
+| B, randomised | `auto:hybrid:combat` | `auto:hybrid:ruv_s`, `none:none:waveica` | `tiger`, `pmp_qcrsc`, `batchcorr` (not allowed) |
+| B, not randomised | `auto:hybrid:ruv_s` | `notame_spline:qc:ruv_s` | The sample-based methods; `tiger`, `pmp_qcrsc`, `batchcorr` (not allowed) |
 | C, with A or B | The same as for A or B (they already use `basis=hybrid`) | — | `basis=qc`, `notame_spline` and `tiger` (QC-poor batches stay uncorrected); `serrf`, `batchcorr` (the run stops) |
 
 If batches differ in biology **and** a batch has no usable QC, no method can tell its batch effect from its biology; consider leaving that batch out. The default, `none:none:none,notame_spline:qc:ruv_s`, is the original notame method: QC-anchored, for design A.
@@ -517,7 +518,7 @@ Each `CORRECTION_METHODS` entry is a `drift:basis:batch` recipe, e.g. `loess:hyb
 | `spline` | Smoothing spline (`stats::smooth.spline`) with a fixed `spar`; smoother than LOESS, but no robust mode. | `SPLINE_*` |
 | `auto` | Per batch, picks LOESS, Huber, spline or no correction (`flat`) and its parameter. The curve family is chosen once, by a vote across batches; the parameter, and whether to correct at all, per batch. QC tier: leave-one-out CV on the batch's sQC (mean absolute log2 error). Samples tier (no QC support): fit on the samples, scored by the spread of the batch's ltQC after correction. A candidate must beat `flat` by `AUTO_MIN_IMPROVEMENT`. Scores are saved to `auto_drift_selection.csv`. | `AUTO_*`, `DRIFT_*` |
 | `notame_spline` | notame's spline (`notame::correct_drift()`), smoothness tuned per feature by CV. `basis=qc` only. | — |
-| `tiger` | TIGER ([Han et al. 2022](https://doi.org/10.1093/bib/bbab535), TIGERr package). Per feature and batch, a CV-weighted ensemble of random forests learns each sQC's error from injection order and the 5–10 most correlated features, and every injection is divided by (1 + predicted error). With `QC_REFERENCE=QC` all sQC share one study-wide target, so it also removes batch offsets; with `ltQC` each batch keeps its level. The ltQC are never trained on. `basis=qc` only; batches without nonlinear QC support stay uncorrected. Gaps are filled with LoD/2 for the fit and put back. | `DRIFT_MIN_QC_NONLINEAR` |
+| `tiger` | TIGER ([Han et al. 2022](https://doi.org/10.1093/bib/bbab535), TIGERr package). Per feature and batch, a CV-weighted ensemble of random forests learns each sQC's error from injection order and the 5–10 most correlated features, and every injection is divided by (1 + predicted error). All sQC share one study-wide target, so it also removes batch offsets. It therefore needs one sQC pool for the whole study (`QC_REFERENCE=QC`); with `QC_REFERENCE=ltQC` the run stops. The ltQC are never trained on. `basis=qc` only; batches without nonlinear QC support stay uncorrected. Gaps are filled with LoD/2 for the fit and put back. | `DRIFT_MIN_QC_NONLINEAR` |
 
 `loess`, `huber` and `spline` fit injection order → log2 abundance per feature and batch, and divide each injection by predicted / median of the training values. Curves are never extrapolated: injections before the first or after the last training point get the correction at the nearest end (also for `notame_spline` and `auto`); the log counts them per batch.
 
@@ -541,7 +542,7 @@ Methods marked \* correct drift themselves and need `drift=none`.
 | `combat` | ComBat (`sva::ComBat`) via [HarmonizR](https://bioconductor.org/packages/HarmonizR/), on log2 data with missing values left missing: features are grouped by which batches have enough values, so no placeholders enter the fit. A batch with fewer than 2 values for a feature (1 with `COMBAT_MEAN_ONLY=TRUE`) is left out for it and imputed afterwards. | `COMBAT_*` |
 | `limma` | `limma::removeBatchEffect()` via HarmonizR, missing values as for `combat`. | — |
 | `ruv_s` | notame's RUV-S, with replicate sets from the QC (see [Choosing methods](#choosing-methods)). Described in the notame [paper](https://www.mdpi.com/2218-1989/10/4/135). | `RUV_K` |
-| `waveica` | WaveICA (Deng et al. 2019): wavelet + ICA, using batch labels. Runs on log2 (back-transformed), so batch effects come off as fold changes and values stay positive. WaveICA itself adds each feature's mean back after removing components, which is right only if those components carried the whole mean (with none removed it doubles the level); the pipeline instead resets each feature's mean to its value before correction, as ComBat does. It has no drift step of its own, so pair it with one (e.g. `auto:hybrid:waveica`), or use `none:none:waveica` on drift-free data. By default it searches a small grid, see [WaveICA parameter search](#waveica-parameter-search). | `WAVEICA_*` |
+| `waveica` | WaveICA (Deng et al. 2019): wavelet + ICA, using batch labels. Runs on log2 (back-transformed), so batch effects come off as fold changes and values stay positive. WaveICA itself adds each feature's mean back after removing components, which is right only if those components carried the whole mean (with none removed it doubles the level); the pipeline instead resets each feature's mean to its value before correction, as ComBat does. It decomposes each feature along the run order and removes the components tied to the batch labels, so within-batch drift that goes with the batch effect is removed too: on the synthetic test data, `none:none:waveica` removed most of a 1.6× within-batch drift, about as much as with a drift step first. Its authors use it without a separate drift step (`none:none:waveica`); `auto:hybrid:waveica` is worth comparing when drift is strong. By default it searches a small grid, see [WaveICA parameter search](#waveica-parameter-search). | `WAVEICA_*` |
 | `serrf`\* | SERRF ([Fan et al. 2019](https://doi.org/10.1021/acs.analchem.8b05592)): per-feature random forests trained on the sQC. | `SERRF_NUM` |
 | `pmp_qcrsc`\* | QC-RSC from [pmp](https://bioconductor.org/packages/pmp/): a smoothing spline through the sQC per batch, then batches aligned. Batches below `DRIFT_MIN_QC_NONLINEAR` sQC are left raw. | — |
 | `batchcorr`\* | [batchCorr](https://link.springer.com/article/10.1007/s11306-016-1124-4) (Brunius et al.): cluster-based spline drift correction plus between-batch normalisation. | — |

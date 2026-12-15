@@ -249,14 +249,7 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
   # QC_REFERENCE = ltQC: sQC pools are made per batch, so sQC can't be the
   # study-wide reference anywhere.
   problems <- check_one_of(problems, "QC_REFERENCE", qc_reference, c("QC", "ltQC"))
-  if (identical(qc_reference, "ltQC")) {
-    batch_methods <- vapply(strsplit(correction_methods, ":"), function(x) x[length(x)], "")
-    anchored <- intersect(batch_methods, c("pmp_qcrsc", "batchcorr"))
-    if (length(anchored) > 0)
-      message("WARNING: ", paste(anchored, collapse = ", "), " align batches on sQC. With QC_REFERENCE=ltQC ",
-              "(pools made per batch) that only equalises batch means, like combat -- it is not anchored ",
-              "to a common reference.")
-  }
+  problems <- c(problems, design_problems(correction_methods, qc_reference))
   problems <- check_tri_logical(problems, "COMBAT_MEAN_ONLY", combat_mean_only)
   problems <- check_tri_logical(problems, "COMBAT_PAR_PRIOR", combat_par_prior)
 

@@ -26,6 +26,20 @@ parse_correction_method_spec <- function(spec) {
   list(drift = tokens[1], basis = tokens[2], batch = tokens[3])
 }
 
+# Recipes that don't fit the QC design (problems that stop the run). TIGER,
+# pmp_qcrsc and batchcorr line the batches up on the sQC, which needs one sQC
+# pool for the whole study (QC_REFERENCE=QC): pools made per batch
+# (QC_REFERENCE=ltQC) differ between batches, so lining them up is wrong.
+design_problems <- function(recipes, qc_reference) {
+  fields <- strsplit(recipes, ":")
+  on_sqc <- recipes[vapply(fields, function(f) f[1] == "tiger" || f[length(f)] %in% c("pmp_qcrsc", "batchcorr"),
+                           logical(1))]
+  if (!identical(qc_reference, "ltQC") || length(on_sqc) == 0) return(character(0))
+  paste0(paste(on_sqc, collapse = ", "), ": tiger, pmp_qcrsc and batchcorr line batches up on the sQC, so they ",
+         "need one sQC pool for the whole study (QC_REFERENCE=QC); with sQC pools made per batch ",
+         "(QC_REFERENCE=ltQC), use another method")
+}
+
 # Problems with a parsed spec, character(0) if legal. spec_label, if given,
 # prefixes each message with the spec string.
 check_method_spec_legality <- function(parsed, spec_label = NULL) {
