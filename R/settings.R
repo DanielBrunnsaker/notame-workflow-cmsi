@@ -14,6 +14,7 @@ SETTINGS <- read.table(header = TRUE, sep = "|", strip.white = TRUE, quote = "",
                        stringsAsFactors = FALSE, text = "
 name | group | level | applies | type | label | help
 IN_XLSX | Input | main | msdial | file:xlsx | MSDIAL alignment export | MSDIAL alignment export (.xlsx)
+IN_SAMPLE_LIST | Input | main | msdial | file:xlsx,csv | Sample list (optional) | Optional (.xlsx or .csv): name (column header in the export), type, batch, injection_order. Needed if the file names don't follow the naming convention and the export has no File type / Injection order / Batch ID rows
 IN_FEATURE_TABLE | Input | main | xcms | file:csv | Feature table | XCMS feature table (.csv)
 IN_SAMPLE_SHEET | Input | main | xcms | file:xlsx | Sample sheet | Sample sheet (.xlsx)
 IN_DETECTED_TABLE | Input | main | xcms | file:csv | Detected-peaks table (optional) | Optional: which values were detected peaks (TRUE) or gap-filled (FALSE)

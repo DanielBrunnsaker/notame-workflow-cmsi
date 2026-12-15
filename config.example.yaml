@@ -10,6 +10,7 @@
 # ── Input: set ONE of the two (README: Input) ──────────────────────────────
 # MSDIAL alignment export:
 IN_XLSX: /data/msdial_export.xlsx
+# IN_SAMPLE_LIST: /data/sample_list.xlsx   # optional: name, type, batch, injection_order
 
 # XCMS feature table + sample sheet (IN_DETECTED_TABLE and IN_SAMPLE_QC optional):
 # IN_FEATURE_TABLE: /data/features.csv

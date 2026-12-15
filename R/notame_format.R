@@ -101,3 +101,32 @@ global_run_order <- function(batch, injection_order, batch_date = NULL) {
   out[ord] <- seq_along(ord)
   out
 }
+
+# Sample types as written in an XCMS sample sheet or an MSDIAL sample list
+# (IN_SAMPLE_LIST), and the pipeline's internal type for each.
+SAMPLE_TYPE_MAP <- c(
+  "Sample"      = "Sample",
+  "sQC"         = "QC",
+  "QC"          = "QC",
+  "ltQC"        = "ltQC",
+  "Blank"       = "Blank",
+  "MatrixBlank" = "MatrixBlank",
+  "Wash"        = "Wash",
+  "Cond"        = "Cond",
+  "SST"         = "SST"
+)
+
+# Run order from a sample sheet or list. An injection_order that is unique across
+# all samples (e.g. from acquisition time) is used as-is, so gaps (washes,
+# excluded injections) keep their real spacing in the drift fits. One that
+# restarts per batch can't order the batches, so they go in natural
+# batch-name order (global_run_order()).
+sheet_run_order <- function(batch, injection_order) {
+  if (!anyDuplicated(injection_order)) {
+    message("==> Run order: injection_order is unique across batches -- used as-is (acquisition order)")
+    return(injection_order)
+  }
+  message("==> Run order: injection_order repeats across batches -- batches ordered by name, ",
+          "then injection_order within each")
+  global_run_order(batch, injection_order)
+}

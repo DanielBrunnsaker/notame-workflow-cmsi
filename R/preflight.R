@@ -72,6 +72,7 @@ check_waveica_k_list <- function(problems, name, values, min = NULL) {
 }
 
 run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sample_sheet, in_detected_table = "",
+                                  in_sample_list = "",
                                   in_sample_qc = "", qc_min_injection_ratio = 0.35,
                                   sample_min_injection_ratio = 0.2,
                                   project_folder, column, polarity,
@@ -130,6 +131,13 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
       problems <- c(problems, paste0("IN_XLSX does not exist: ", in_xlsx))
     } else if (!grepl("\\.xlsx$", in_xlsx, ignore.case = TRUE)) {
       problems <- c(problems, paste0("IN_XLSX must be an .xlsx file: ", in_xlsx))
+    }
+    if (in_sample_list != "") {
+      if (!file.exists(in_sample_list)) {
+        problems <- c(problems, paste0("IN_SAMPLE_LIST does not exist: ", in_sample_list))
+      } else if (!grepl("\\.(xlsx|csv)$", in_sample_list, ignore.case = TRUE)) {
+        problems <- c(problems, paste0("IN_SAMPLE_LIST must be an .xlsx or .csv file: ", in_sample_list))
+      }
     }
   } else if (input_mode == "xcms") {
     if (!file.exists(in_feature_table)) {

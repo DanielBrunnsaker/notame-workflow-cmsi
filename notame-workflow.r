@@ -58,8 +58,11 @@ Settings come from environment variables, or from a YAML file named by CONFIG_FI
 Input: set ONE of the two (the output is the same either way)
   MSDIAL
     IN_XLSX               MSDIAL alignment export (.xlsx); sample metadata
-                          from the file names, sample type from
-                          sample_type_rules (config file)                  required
+                          from IN_SAMPLE_LIST, else the file names (type
+                          from sample_type_rules), else MSDIAL's File type /
+                          Injection order / Batch ID rows                  required
+    IN_SAMPLE_LIST        Sample list (.xlsx or .csv): name, type, batch,
+                          injection_order                                  [none]
   XCMS
     IN_FEATURE_TABLE      Feature table (.csv)                             required
     IN_SAMPLE_SHEET       Sample sheet (.xlsx)                             required
@@ -172,6 +175,7 @@ if (project_folder == "") stop("PROJECT_FOLDER is required. Set it via env var o
 
 # Input mode (MSDIAL or XCMS, mutually exclusive) follows from which inputs are set.
 in_xlsx          <- get_env("IN_XLSX", "")
+in_sample_list   <- get_env("IN_SAMPLE_LIST", "")
 in_feature_table <- get_env("IN_FEATURE_TABLE", "")
 in_sample_sheet  <- get_env("IN_SAMPLE_SHEET", "")
 in_detected_table <- get_env("IN_DETECTED_TABLE", "")
@@ -186,6 +190,8 @@ if (has_msdial && has_xcms) {
   if (in_feature_table == "" || in_sample_sheet == "")
     stop("XCMS input requires both IN_FEATURE_TABLE and IN_SAMPLE_SHEET to be set.")
   input_mode <- "xcms"
+  if (in_sample_list != "")
+    stop("IN_SAMPLE_LIST is only used with MSDIAL input (IN_XLSX); XCMS input takes its samples from IN_SAMPLE_SHEET.")
 } else if (has_msdial) {
   input_mode <- "msdial"
   if (in_detected_table != "" || in_sample_qc != "")
@@ -298,7 +304,7 @@ IMPUTE_MAXITER             <- suppressWarnings(as.integer(get_env("IMPUTE_MAXITE
 # ─────────────────────────────────────────────────────────────────────────────
 
 run_preflight_checks(
-  input_mode = input_mode, in_xlsx = in_xlsx,
+  input_mode = input_mode, in_xlsx = in_xlsx, in_sample_list = in_sample_list,
   in_feature_table = in_feature_table, in_sample_sheet = in_sample_sheet, in_detected_table = in_detected_table,
   in_sample_qc = in_sample_qc, qc_min_injection_ratio = QC_MIN_INJECTION_RATIO,
   sample_min_injection_ratio = SAMPLE_MIN_INJECTION_RATIO,
@@ -358,7 +364,8 @@ dir.create(interdir, showWarnings = FALSE, recursive = TRUE)
 # converter. Keyed on input contents (md5), sample-type rules, settings and
 # converter code; timestamps would miss IN_XLSX pointed at an older file.
 input_files     <- if (input_mode == "xcms") c(in_feature_table, in_sample_sheet, if (in_detected_table != "") in_detected_table,
-                                               if (in_sample_qc != "") in_sample_qc) else in_xlsx
+                                               if (in_sample_qc != "") in_sample_qc) else
+                   c(in_xlsx, if (in_sample_list != "") in_sample_list)
 sample_qc_thresholds <- if (in_sample_qc != "") list(qc_min = QC_MIN_INJECTION_RATIO,
                                                      sample_min = SAMPLE_MIN_INJECTION_RATIO)
 annotations_rds <- file.path(interdir, "conversion_annotations.rds")
@@ -378,7 +385,8 @@ if (!is.null(cached) && identical(cached$cache_key, cache_key)) {
                    sample_qc_csv = if (in_sample_qc != "") in_sample_qc,
                    sample_qc_thresholds = sample_qc_thresholds)
   } else {
-    msdial_to_notame(in_xlsx, out_xlsx, sample_type_rules = sample_type_rules)
+    msdial_to_notame(in_xlsx, out_xlsx, sample_type_rules = sample_type_rules,
+                     sample_list = if (in_sample_list != "") in_sample_list, column = column, polarity = polarity)
   }
   convert_result$cache_key <- cache_key
   saveRDS(convert_result, annotations_rds)
@@ -388,7 +396,8 @@ if (!is.null(cached) && identical(cached$cache_key, cache_key)) {
 # the converter result are used (input contract: R/notame_format.R).
 mode_name           <- convert_result$mode
 # Samples left out before import, with reasons (XCMS: exclude_for_downstream,
-# IN_SAMPLE_QC rule, no column in the feature table; MSDIAL: none).
+# IN_SAMPLE_QC rule, no column in the feature table; MSDIAL: IN_SAMPLE_LIST
+# rows with no column in the export).
 write.csv(convert_result$excluded, file.path(interdir, "excluded_samples.csv"), row.names = FALSE)
 feature_annotations <- convert_result$annotations
 
@@ -759,6 +768,7 @@ write.csv(bq, file.path(interdir, "batch_summary.csv"), row.names = FALSE)
 resolved_param <- function(key) {
   switch(key,
     IN_XLSX           = if (input_mode == "msdial") in_xlsx else "(n/a)",
+    IN_SAMPLE_LIST    = if (input_mode != "msdial") "(n/a)" else if (in_sample_list == "") "(none)" else in_sample_list,
     IN_FEATURE_TABLE  = if (input_mode == "xcms") in_feature_table else "(n/a)",
     IN_SAMPLE_SHEET   = if (input_mode == "xcms") in_sample_sheet else "(n/a)",
     IN_DETECTED_TABLE = if (input_mode != "xcms") "(n/a)" else if (in_detected_table == "") "(none)" else in_detected_table,

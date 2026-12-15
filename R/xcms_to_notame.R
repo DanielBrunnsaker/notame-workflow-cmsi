@@ -13,22 +13,10 @@
 # correction should use the finer grouping.
 # ─────────────────────────────────────────────────────────────────────────────
 
-DEFAULT_XCMS_SAMPLE_TYPE_MAP <- c(
-  "Sample"      = "Sample",
-  "sQC"         = "QC",
-  "QC"          = "QC",
-  "ltQC"        = "ltQC",
-  "Blank"       = "Blank",
-  "MatrixBlank" = "MatrixBlank",
-  "Wash"        = "Wash",
-  "Cond"        = "Cond",
-  "SST"         = "SST"
-)
-
 xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
                             column, polarity, sample_type_map = NULL, detected_table_csv = NULL,
                             sample_qc_csv = NULL, sample_qc_thresholds = NULL) {
-  type_map <- if (is.null(sample_type_map)) DEFAULT_XCMS_SAMPLE_TYPE_MAP else sample_type_map
+  type_map <- if (is.null(sample_type_map)) SAMPLE_TYPE_MAP else sample_type_map
 
   sheet <- read.xlsx(sample_sheet_xlsx, sheet = 1)
   # `feature` read as text, so names like "0001" keep their leading zeros
@@ -222,21 +210,6 @@ sample_qc_rule <- function(path, labels, type, th) {
   r <- set(r, is_s & below(th$sample_min),
            sprintf("sample QC: Sample injection_ratio %.2f < %.2f", ratio, th$sample_min))
   r
-}
-
-# Run order from the sample sheet. An injection_order that is unique across
-# all samples (e.g. from acquisition time) is used as-is, so gaps (washes,
-# excluded injections) keep their real spacing in the drift fits. One that
-# restarts per batch can't order the batches, so they go in natural
-# batch_plate order (global_run_order()).
-sheet_run_order <- function(batch, injection_order) {
-  if (!anyDuplicated(injection_order)) {
-    message("==> Run order: injection_order is unique across batches -- used as-is (acquisition order)")
-    return(injection_order)
-  }
-  message("==> Run order: injection_order repeats across batches -- batches ordered by batch_plate name, ",
-          "then injection_order within each")
-  global_run_order(batch, injection_order)
 }
 
 # IN_DETECTED_TABLE: a `feature` column plus one TRUE/FALSE column per sample,

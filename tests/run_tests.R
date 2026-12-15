@@ -229,6 +229,54 @@ check("both converters return the same shape",
       identical(colnames(res$excluded), colnames(res_x$excluded)) && nrow(res$excluded) == 0 &&
       is.null(res$detected) && is.matrix(res_x$detected))
 
+# ── MSDIAL sample info: sample list, or MSDIAL's own rows above the header ──
+# The same synthetic data, with column headers that don't follow the file-name
+# convention, plus two class-average columns (as MSDIAL exports them).
+plain_msdial <- function(path, top = NULL) {
+  d <- synthetic_data()
+  hdr  <- c("Alignment ID", "Average Rt(min)", "Average Mz", "Metabolite name", "Adduct type", "Fill %",
+            "S/N average", "MS/MS spectrum", d$label, "QC", "Sample")
+  body <- cbind(d$id, d$rt_min, d$mz, d$name, "[M+H]+", d$fill_pct, 25, "", d$abund, 1, 1)
+  top  <- if (is.null(top)) matrix("", 4, length(hdr)) else top
+  write.xlsx(as.data.frame(rbind(top, hdr, body)), path, colNames = FALSE)
+  d
+}
+meta_row <- function(f, lbl) {
+  m <- read.xlsx(f, colNames = FALSE, rows = 1:6, skipEmptyCols = FALSE)
+  unname(unlist(m[m[, NOTAME_N_FEAT] == lbl, -(1:NOTAME_N_FEAT)]))
+}
+p_in <- tempfile(fileext = ".xlsx"); d <- plain_msdial(p_in)
+lst  <- data.frame(name = d$label, type = d$type, batch = d$batch, injection_order = seq_along(d$label))
+lst  <- rbind(lst[sample(nrow(lst)), ], data.frame(name = "B1_S01_NEG", type = "Sample", batch = "B1", injection_order = 99))
+f_l  <- tempfile(fileext = ".csv"); write.csv(lst, f_l, row.names = FALSE)
+p_out <- tempfile(fileext = ".xlsx")
+res_l <- suppressMessages(msdial_to_notame(p_in, p_out, sample_list = f_l, column = "RP", polarity = "POS"))
+check("MSDIAL + sample list (shuffled, one name not in the export): same notame file as XCMS, apart from the file names",
+      identical(read_all(p_out)[-6, ], read_all(x_xlsx)[-6, ]))
+check("MSDIAL + sample list: a listed name missing from the export is skipped and recorded",
+      identical(res_l$excluded$sample_label, "B1_S01_NEG") && identical(res_l$excluded$reason, "not in the MSDIAL export"))
+lst$type[1] <- "Pool"; write.csv(lst, f_l, row.names = FALSE)
+check("MSDIAL + sample list: an unknown type stops the run",
+      grepl("unknown type\\(s\\) Pool", tryCatch(suppressMessages(msdial_to_notame(p_in, p_out, sample_list = f_l,
+                                         column = "RP", polarity = "POS")), error = conditionMessage)))
+ft_row <- ifelse(d$type == "sQC", "QC", ifelse(d$type == "Blank", "Blank", "Sample"))
+top <- matrix("", 4, 8 + length(d$label) + 2)
+top[, 8] <- c("Class", "File type", "Injection order", "Batch ID")
+top[, 9:(8 + length(d$label))] <- rbind(d$type, ft_row, seq_along(d$label), d$batch)
+top[1, 8 + length(d$label) + 1:2] <- "Average"
+p_h <- tempfile(fileext = ".xlsx"); plain_msdial(p_h, top)
+suppressMessages(msdial_to_notame(p_h, p_out, column = "RP", polarity = "POS"))
+check("MSDIAL header rows: samples, types, batches and run order from File type / Injection order / Batch ID",
+      identical(meta_row(p_out, "Original_name"), d$label) && identical(meta_row(p_out, "QC"), ifelse(ft_row == "Sample", "Sample", ft_row)) &&
+      identical(meta_row(p_out, "Batch"), d$batch) && identical(as.numeric(meta_row(p_out, "Injection_order")), as.numeric(seq_along(d$label))))
+top[2, 9:(8 + length(d$label))] <- "Sample"; plain_msdial(p_h, top)
+check("MSDIAL header rows without any QC (left at MSDIAL's defaults) stop the run",
+      grepl("has no QC", tryCatch(suppressMessages(msdial_to_notame(p_h, p_out, column = "RP", polarity = "POS")),
+                                  error = conditionMessage)))
+check("MSDIAL export with no way to tell the samples asks for a sample list",
+      grepl("IN_SAMPLE_LIST", tryCatch(suppressMessages(msdial_to_notame(p_in, p_out, column = "RP", polarity = "POS")),
+                                       error = conditionMessage)))
+
 # ── XCMS detection mask ─────────────────────────────────────────────────────
 # Detection table columns in a different order than the feature table, and a sample
 # excluded from the sheet: the mask must still line up by name.
@@ -343,7 +391,7 @@ check("settings table covers exactly the known config keys",
 check("every setting has a default in notame-workflow.r",
       all(SETTINGS$name %in% names(settings_defaults("notame-workflow.r"))))
 check("every setting has a known type and a label",
-      all(grepl("^(file:[a-z]+|dir|bool|choice:[A-Za-z/]+|number|list|text)$", SETTINGS$type)) &&
+      all(grepl("^(file:[a-z,]+|dir|bool|choice:[A-Za-z/]+|number|list|text)$", SETTINGS$type)) &&
       all(nzchar(SETTINGS$label)))
 advised <- unlist(lapply(c("QC", "ltQC"), function(q) lapply(c(TRUE, FALSE), function(r) unlist(recipe_advice(q, r)))))
 check("every suggested recipe is valid",

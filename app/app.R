@@ -216,7 +216,7 @@ server <- function(input, output, session) {
     btn <- paste0("browse_", row$name)
     target <- if (row$group == "Run") row$name else paste0("set_", row$name)
     if (row$type == "dir") shinyDirChoose(input, btn, roots = ROOTS)
-    else shinyFileChoose(input, btn, roots = ROOTS, filetypes = sub("^file:", "", row$type))
+    else shinyFileChoose(input, btn, roots = ROOTS, filetypes = strsplit(sub("^file:", "", row$type), ",")[[1]])
     observeEvent(input[[btn]], {
       p <- chosen_path(input[[btn]], dir = row$type == "dir")
       if (!is.na(p)) updateTextInput(session, target, value = p)

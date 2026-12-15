@@ -154,12 +154,12 @@ The pipeline takes one of two inputs. Set the variables of one of them
 
 | | MSDIAL | XCMS |
 |---|---|---|
-| Files | `IN_XLSX`: alignment export (.xlsx) | `IN_FEATURE_TABLE` (.csv) + `IN_SAMPLE_SHEET` (.xlsx); optional `IN_DETECTED_TABLE`, `IN_SAMPLE_QC` |
-| Batch, injection order, sample name | parsed from the sample file names | sample sheet |
-| Sample type | file-name keywords (`sample_type_rules`) | sheet's `sample_type` |
-| Run order across batches | batch acquisition date, then batch name | sheet's `injection_order` |
+| Files | `IN_XLSX`: alignment export (.xlsx); optional `IN_SAMPLE_LIST` | `IN_FEATURE_TABLE` (.csv) + `IN_SAMPLE_SHEET` (.xlsx); optional `IN_DETECTED_TABLE`, `IN_SAMPLE_QC` |
+| Batch, injection order, sample name | `IN_SAMPLE_LIST`, else the sample file names, else MSDIAL's File type / Injection order / Batch ID rows (see [MSDIAL export](#msdial-export)) | sample sheet |
+| Sample type | the list's `type`, else file-name keywords (`sample_type_rules`), else MSDIAL's File type | sheet's `sample_type` |
+| Run order across batches | the list's or MSDIAL's `injection_order` (as for XCMS); from file names: batch acquisition date, then batch name | sheet's `injection_order` |
 | Detected vs gap-filled values | not available: every value counts as detected | `IN_DETECTED_TABLE` |
-| Samples left out before import | none | `exclude_for_downstream`, the `IN_SAMPLE_QC` rule, no column in the feature table |
+| Samples left out before import | `IN_SAMPLE_LIST` rows with no column in the export | `exclude_for_downstream`, the `IN_SAMPLE_QC` rule, no column in the feature table |
 | `Metabolite_name`, `Adduct_type`, `SN_average` | from the export | empty |
 | `Fill_pct` | the export's `Fill %` | from `npeaks` |
 
@@ -195,10 +195,38 @@ docker run --rm \
 **`IN_XLSX`** is an MSDIAL alignment export (.xlsx). The header row is the one
 starting with `Alignment ID`; `Average Rt(min)` and `Average Mz` are required,
 and `Metabolite name`, `Adduct type`, `Fill %` and `S/N average` are carried
-into the output when present. Every column whose header starts with a date
-(`YYYY-MM-DD_`) is a sample.
+into the output when present.
 
-Sample metadata comes from those column headers, in the format
+Which columns are samples, and their type, batch and injection order, come
+from the first of these that applies:
+
+1. **A sample list** (`IN_SAMPLE_LIST`, optional, .xlsx or .csv), one row per
+   sample, with the columns `name` (the sample's column header in the export,
+   i.e. its file name), `type`, `batch` and `injection_order`. `type` takes the
+   same values as the XCMS sample sheet (`Sample`, `sQC`/`QC`, `ltQC`, `Blank`,
+   `MatrixBlank`, `Wash`, `Cond`, `SST`, see
+   [XCMS feature table and sample sheet](#xcms-feature-table-and-sample-sheet)),
+   plus `Standard` (treated as `SST`); case doesn't matter, and any other
+   value stops the run. The run order is built from `injection_order` as for
+   the XCMS sheet: used as-is if it is unique across batches, otherwise
+   batches go in name order. Columns of the export that aren't in the list
+   are not used, and list rows with no column in the export (e.g. one list for
+   POS and NEG) are skipped and recorded in `excluded_samples.csv`. The sample
+   name in the output is `name` as given.
+2. **The file names** in the column headers, if they follow the naming
+   convention below (headers starting with a date, `YYYY-MM-DD_`).
+3. **MSDIAL's own rows above the header**: `File type`, `Injection order` and
+   `Batch ID`, as set in MSDIAL's file properties before export. Sample columns
+   are those with an injection order; `File type` `QC` becomes `QC`, `Blank`
+   becomes `Blank`, `Standard` becomes `SST`, `Sample` stays `Sample` (MSDIAL
+   has no ltQC type: use a sample list for that). If no column has the type
+   `QC`, the run stops, since the rows were then most likely left at MSDIAL's
+   defaults.
+
+If none applies, the run stops and asks for a sample list. The log says which
+source was used. With 1 and 3, `COLUMN` and `POLARITY` come from the settings.
+
+The file-name convention (2) is
 `DATE_BATCH_COLUMN_POLARITY_SAMPLENAME_INJECTIONNUMBER` (e.g.
 `2026-01-05_B1_RP_POS_sQC01_1`):
 
@@ -412,6 +440,7 @@ If batches differ in biology **and** a batch has no usable QC, no method can tel
 | **Input and run** | | |
 | `CONFIG_FILE` | — | Optional YAML file with defaults for any setting here; env vars win (see [Configuration file](#configuration-file)) |
 | `IN_XLSX` | required\* | MSDIAL input: alignment export (.xlsx), see [MSDIAL export](#msdial-export). \*Set this, or `IN_FEATURE_TABLE` + `IN_SAMPLE_SHEET` |
+| `IN_SAMPLE_LIST` | — | MSDIAL input: sample list (.xlsx or .csv) with `name`, `type`, `batch`, `injection_order`; overrides the file names, see [MSDIAL export](#msdial-export) |
 | `IN_FEATURE_TABLE`, `IN_SAMPLE_SHEET` | required\* | XCMS input: feature table (.csv) and sample sheet (.xlsx), see [XCMS feature table and sample sheet](#xcms-feature-table-and-sample-sheet) |
 | `IN_DETECTED_TABLE` | — | XCMS input: which values were detected peaks (`TRUE`) or gap-filled (`FALSE`). Used only by the failed-injection floors and the detection columns of the reports |
 | `IN_SAMPLE_QC` | — | XCMS input: peak-picking QC report (.csv); turns on the injection-ratio exclusion rule |
@@ -661,8 +690,9 @@ The log warns when a step removes more than half of the features. `batch_summary
 
 ## Sample types
 
-With MSDIAL input, sample types are inferred from file names (override with
-`sample_type_rules`, see [MSDIAL export](#msdial-export)); with XCMS input
+With MSDIAL input, sample types come from `IN_SAMPLE_LIST` if given, otherwise
+they are inferred from file names (override with `sample_type_rules`) or taken
+from MSDIAL's File type row, see [MSDIAL export](#msdial-export); with XCMS input
 they come from the sheet's `sample_type` (see the mapping in
 [XCMS feature table and sample sheet](#xcms-feature-table-and-sample-sheet)).
 The types and the MSDIAL file-name keywords:
