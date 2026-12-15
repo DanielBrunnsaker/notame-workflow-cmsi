@@ -1,5 +1,7 @@
 FROM rocker/r-ver:4.5.2
 
+# libuv1-dev and zlib1g-dev are for the GUI packages: fs >= 2.0 links the
+# system libuv, and httpuv needs zlib.
 RUN apt-get update && apt-get install -y \
     git \
     libcurl4-openssl-dev \
@@ -13,6 +15,8 @@ RUN apt-get update && apt-get install -y \
     libtiff5-dev \
     libjpeg-dev \
     poppler-utils \
+    libuv1-dev \
+    zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 
 ENV RENV_PATHS_LIBRARY=/renv/library
