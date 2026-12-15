@@ -624,6 +624,8 @@ select_waveica_params <- function(data, alpha_grid, t_grid, k_grid, wf, eval_gro
                                   obs_mask = NULL) {
   suppressPackageStartupMessages(library(foreach))
 
+  # Resolve "auto" K first, so a grid like auto,20 doesn't run K = 20 twice.
+  k_grid <- unique(ifelse(is.na(k_grid), 2 * length(unique(colData(data)$Batch)), k_grid))
   grid <- expand.grid(alpha = alpha_grid, t = t_grid, k = k_grid)
 
   if (nrow(grid) == 1) {

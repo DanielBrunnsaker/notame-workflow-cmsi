@@ -146,7 +146,8 @@ Batch correction
   COMBAT_PAR_PRIOR        auto | TRUE | FALSE                              [TRUE]
   RUV_K                   RUV-S factors                                    [3]
   SERRF_NUM               RF predictors per feature (capped at QC/2)       [5]
-  WAVEICA_ALPHA / _T / _K  lists; >1 value = search (scored on QC_REFERENCE) [0 / 0.05 / 20]
+  WAVEICA_ALPHA / _T / _K  lists, every combination is tried (scored on QC_REFERENCE)
+                          [0,0.5,1 / 0.01,0.05,0.1 / auto,20]
   WAVEICA_WF              Wavelet                                          [haar]
 
 Output
@@ -264,9 +265,9 @@ parse_waveica_k_list <- function(s) {
   }, numeric(1), USE.NAMES = FALSE)
 }
 WAVEICA_WF         <- get_env("WAVEICA_WF", "haar")
-WAVEICA_K          <- parse_waveica_k_list(get_env("WAVEICA_K", "20"))
-WAVEICA_T          <- parse_num_list(get_env("WAVEICA_T", "0.05"))
-WAVEICA_ALPHA      <- parse_num_list(get_env("WAVEICA_ALPHA", "0"))
+WAVEICA_K          <- parse_waveica_k_list(get_env("WAVEICA_K", "auto,20"))
+WAVEICA_T          <- parse_num_list(get_env("WAVEICA_T", "0.01,0.05,0.1"))
+WAVEICA_ALPHA      <- parse_num_list(get_env("WAVEICA_ALPHA", "0,0.5,1"))
 AUTO_LOESS_SPANS        <- parse_num_list(get_env("AUTO_LOESS_SPANS",        "0.5,0.75,0.9"))
 AUTO_HUBER_KS           <- parse_num_list(get_env("AUTO_HUBER_KS",           "1.0,1.345,2.0"))
 AUTO_SPLINE_SPARS       <- parse_num_list(get_env("AUTO_SPLINE_SPARS",       "0.4,0.6,0.8"))

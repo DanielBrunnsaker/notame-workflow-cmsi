@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# End-to-end smoke test: runs the unit tests inside the image, writes one small
-# synthetic dataset as both inputs (MSDIAL export, and XCMS feature table +
-# sample sheet), runs the full pipeline on each inside the Docker image (the
-# XCMS run reads its inputs from a CONFIG_FILE), checks the key outputs exist
-# and are sane, and checks that both inputs give the same output. A failed
-# recipe makes the pipeline exit with an error, which stops this script.
-# SAVE_PRE_CORRECTION_PLOTS=FALSE on purpose (that path once skipped creating
-# the output folder).
+# End-to-end smoke test: runs the unit tests inside the image, loads the GUI,
+# writes one small synthetic dataset as both inputs (MSDIAL export, and XCMS
+# feature table + sample sheet), runs the full pipeline on each inside the
+# Docker image (the XCMS run reads its inputs from a CONFIG_FILE), checks the
+# key outputs exist and are sane, and checks that both inputs give the same
+# output. A failed recipe makes the pipeline exit with an error, which stops
+# this script. SAVE_PRE_CORRECTION_PLOTS=FALSE on purpose (that path once
+# skipped creating the output folder).
 #
 #   tests/smoke_test.sh your-image-name
 set -euo pipefail
@@ -18,6 +18,8 @@ trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/data" "$WORK/out_msdial" "$WORK/out_xcms"
 
 docker run --rm --entrypoint Rscript "$IMAGE" tests/run_tests.R
+# The GUI's packages load (a missing system library once showed only at "gui")
+docker run --rm --entrypoint Rscript "$IMAGE" -e 'setwd("app"); invisible(sys.source("app.R", new.env()))'
 
 docker run --rm --user "$(id -u):$(id -g)" \
   -v "$REPO/tests:/tests:ro" -v "$WORK/data:/data" \

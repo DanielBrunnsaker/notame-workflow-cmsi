@@ -342,6 +342,9 @@ check("settings table covers exactly the known config keys",
       setequal(SETTINGS$name, setdiff(KNOWN_CONFIG_KEYS, "sample_type_rules")))
 check("every setting has a default in notame-workflow.r",
       all(SETTINGS$name %in% names(settings_defaults("notame-workflow.r"))))
+check("every setting has a known type and a label",
+      all(grepl("^(file:[a-z]+|dir|bool|choice:[A-Za-z/]+|number|list|text)$", SETTINGS$type)) &&
+      all(nzchar(SETTINGS$label)))
 advised <- unlist(lapply(c("QC", "ltQC"), function(q) lapply(c(TRUE, FALSE), function(r) unlist(recipe_advice(q, r)))))
 check("every suggested recipe is valid",
       all(vapply(advised, function(x) length(check_method_spec_legality(parse_correction_method_spec(x))) == 0, logical(1))))

@@ -78,29 +78,30 @@ Output folders are namespaced by `{COLUMN}_{POLARITY}` (e.g. `RP_POS`, `HILIC_NE
    See Key parameters below for all available options.
    Results will appear in `PROJECT_FOLDER` under a subfolder named `{COLUMN}_{POLARITY}` (e.g. `RP_POS`).
 
-### GUI (prototype)
+### GUI
 
-A small Shiny app sets up a run. You pick the input and answer the two questions from [Choosing methods](#choosing-methods). It then suggests recipes, warns about recipes that don't fit your study, and shows only the settings that apply to your input and recipes, with advanced ones folded away. It writes `config.yaml` to `PROJECT_FOLDER` and can start the pipeline in the background and show its log.
+A Shiny app sets up a run, starts it and shows how far it has got. It has four tabs:
 
-With Docker, give `gui` as the command and keep the container running in the background (`-d`):
+1. **Data**: the input type, the input files and the output folder (pick them with Browse, or type a path), column and polarity.
+2. **Study design and recipes**: the two questions from [Choosing methods](#choosing-methods). The app suggests recipes for your answers and warns about recipes that don't fit your study.
+3. **Settings**: only the settings that apply to your input and recipes, grouped by step, each showing its default. Advanced settings are hidden until you turn on *Show advanced settings*. Leave a field as it is to use the default.
+4. **Save and run**: a table of your choices and the `config.yaml` they make, then *Save* or *Save and run*. The app writes `config.yaml` to the output folder, and the pipeline reads it; anything not in it uses the default. While the pipeline runs, a flowchart shows its steps (for each recipe: drift, batch, imputation, output), the current step and the end of the log. When it has finished, a link opens the report.
+
+With Docker, give `gui` as the command. Run it in a terminal you keep open, for example a tmux session:
 
 ```bash
-docker run -d --name notame-gui --user $(id -u):$(id -g) \
+docker run --rm --init --name notame-gui --user $(id -u):$(id -g) \
   -p 127.0.0.1:3838:3838 \
   -v /path/to/data:/data \
   -v /path/to/output:/processed \
   your-image-name gui
 ```
 
-Then open http://localhost:3838. In the app, use the paths inside the container: `/data/...` for the input and `/processed` for `PROJECT_FOLDER`. A run started from the app runs inside this container, so stop the container only after the run has finished: `docker stop notame-gui && docker rm notame-gui`. Closing the browser does not stop a run, and reopening the page shows its log again. The app runs one pipeline at a time, and shows when a run has ended, also when it was killed without an error (for example out of memory).
+Then open http://localhost:3838 on the same machine. Browse shows the mounted folders, `/data` and `/processed`. A run started from the app runs inside this container: Ctrl-C (or `docker stop notame-gui`) stops the app and any run it started, so wait until the run has finished. Closing the browser, or detaching from tmux, does not stop a run, and reopening the page shows it again. The app runs one pipeline at a time, and shows when a run has ended, also when it was killed without an error (for example out of memory).
 
-On a server, `127.0.0.1` keeps the app off the network: it has no login, and anyone who can open it can write to the mounted folders and start runs. To use it from your own computer, open an SSH tunnel and then open http://localhost:3838 there:
+`127.0.0.1` keeps the app off the network: it has no login, and anyone who can open it can write to the mounted folders and start runs. To use it from another computer, open an SSH tunnel (`ssh -L 3838:localhost:3838 you@server`) and open http://localhost:3838 there.
 
-```bash
-ssh -L 3838:localhost:3838 you@server
-```
-
-Without Docker, from the repository root (needs the `shiny` package):
+Without Docker, from the repository root (needs the `shiny`, `bslib` and `shinyFiles` packages; Browse then opens your home folder):
 
 ```bash
 Rscript --vanilla -e 'shiny::runApp("app", launch.browser = TRUE)'
@@ -461,9 +462,9 @@ If batches differ in biology **and** a batch has no usable QC, no method can tel
 | `COMBAT_PAR_PRIOR` | `TRUE` | Parametric (`TRUE`, ComBat's default) or non-parametric (`FALSE`; slower, more robust) empirical Bayes prior. `auto` as above |
 | `RUV_K` | `3` | Factors of unwanted variation for `ruv_s` |
 | `SERRF_NUM` | `5` | Correlated features used as predictors per feature in `serrf`; capped at half the smallest per-batch sQC count |
-| `WAVEICA_ALPHA` | `0` | `waveica`: ICA trade-off, 0 = spatial, 1 = temporal. Not a significance level. A list = search |
-| `WAVEICA_T` | `0.05` | `waveica`: a component with a batch p-value below this is removed. Higher = more aggressive. A list = search |
-| `WAVEICA_K` | `20` | `waveica`: number of components, a number or `auto`. A list = search |
+| `WAVEICA_ALPHA` | `0,0.5,1` | `waveica`: ICA trade-off, 0 = spatial, 1 = temporal. Not a significance level. A list = search |
+| `WAVEICA_T` | `0.01,0.05,0.1` | `waveica`: a component with a batch p-value below this is removed. Higher = more aggressive. A list = search |
+| `WAVEICA_K` | `auto,20` | `waveica`: number of components, a number or `auto` (2 × batches). A list = search |
 | `WAVEICA_WF` | `haar` | `waveica`: wavelet family. Not searched |
 | **After correction, and runtime** | | |
 | `NORMALIZATION` | `none` | `pqn` after correction, see [Normalisation](#normalisation) |
@@ -511,14 +512,14 @@ Methods marked \* correct drift themselves and need `drift=none`.
 | `combat` | ComBat (`sva::ComBat`) via [HarmonizR](https://bioconductor.org/packages/HarmonizR/), on log2 data with missing values left missing: features are grouped by which batches have enough values, so no placeholders enter the fit. A batch with fewer than 2 values for a feature (1 with `COMBAT_MEAN_ONLY=TRUE`) is left out for it and imputed afterwards. | `COMBAT_*` |
 | `limma` | `limma::removeBatchEffect()` via HarmonizR, missing values as for `combat`. | — |
 | `ruv_s` | notame's RUV-S, with replicate sets from the QC (see [Choosing methods](#choosing-methods)). Described in the notame [paper](https://www.mdpi.com/2218-1989/10/4/135). | `RUV_K` |
-| `waveica` | WaveICA (Deng et al. 2019): wavelet + ICA, using batch labels. Runs on log2 (back-transformed), so batch effects come off as fold changes and values stay positive. WaveICA itself adds each feature's mean back after removing components, which is right only if those components carried the whole mean (with none removed it doubles the level); the pipeline instead resets each feature's mean to its value before correction, as ComBat does. It has no drift step of its own, so pair it with one (e.g. `auto:hybrid:waveica`), or use `none:none:waveica` on drift-free data. Package defaults, not tuned here. | `WAVEICA_*` |
+| `waveica` | WaveICA (Deng et al. 2019): wavelet + ICA, using batch labels. Runs on log2 (back-transformed), so batch effects come off as fold changes and values stay positive. WaveICA itself adds each feature's mean back after removing components, which is right only if those components carried the whole mean (with none removed it doubles the level); the pipeline instead resets each feature's mean to its value before correction, as ComBat does. It has no drift step of its own, so pair it with one (e.g. `auto:hybrid:waveica`), or use `none:none:waveica` on drift-free data. By default it searches a small grid, see [WaveICA parameter search](#waveica-parameter-search). | `WAVEICA_*` |
 | `serrf`\* | SERRF ([Fan et al. 2019](https://doi.org/10.1021/acs.analchem.8b05592)): per-feature random forests trained on the sQC. | `SERRF_NUM` |
 | `pmp_qcrsc`\* | QC-RSC from [pmp](https://bioconductor.org/packages/pmp/): a smoothing spline through the sQC per batch, then batches aligned. Batches below `DRIFT_MIN_QC_NONLINEAR` sQC are left raw. | — |
 | `batchcorr`\* | [batchCorr](https://link.springer.com/article/10.1007/s11306-016-1124-4) (Brunius et al.): cluster-based spline drift correction plus between-batch normalisation. | — |
 
 ### WaveICA parameter search
 
-Give `WAVEICA_ALPHA`/`WAVEICA_T`/`WAVEICA_K` a comma-separated list and every combination is tried, in parallel. The winner has the best D-ratio of the `QC_REFERENCE` group vs. Sample; PERMANOVA R²(batch) is printed alongside. D-ratio alone can be gamed, by shrinking the sample spread or by scattering the QC, so a candidate whose PCA distance ratio (`dist_ratio`, QC_REFERENCE group vs. Sample) is worse than the uncorrected data's is excluded first. If none passes, the first grid entry is used. The WaveICA fit never uses the QC, so the scoring group stays held out, but the recipe is flagged `ltqc_used_in_selection` when it scores on the ltQC.
+`WAVEICA_ALPHA`, `WAVEICA_T` and `WAVEICA_K` take comma-separated lists, and every combination is tried, in parallel. By default that is 18 combinations (`0,0.5,1` × `0.01,0.05,0.1` × `auto,20`); give single values to run one setting. The winner has the best D-ratio of the `QC_REFERENCE` group vs. Sample; PERMANOVA R²(batch) is printed alongside. D-ratio alone can be gamed, by shrinking the sample spread or by scattering the QC, so a candidate whose PCA distance ratio (`dist_ratio`, QC_REFERENCE group vs. Sample) is worse than the uncorrected data's is excluded first. If none passes, the first grid entry is used. The WaveICA fit never uses the QC, so the scoring group stays held out, but the recipe is flagged `ltqc_used_in_selection` when it scores on the ltQC.
 
 A broad first scan for `waveica` on a new dataset (80 combinations), to narrow down afterwards around the best region:
 
