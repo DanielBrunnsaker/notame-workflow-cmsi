@@ -244,6 +244,12 @@ server <- function(input, output, session) {
     checkboxGroupInput("recipes", "Recipes to run (drift:basis:batch)",
                        choiceNames = labels, choiceValues = choices, selected = picked)
   })
+  # Design B: no methods that line batches up on the sQC (design_problems()).
+  observeEvent(input$qc_reference, {
+    b <- identical(input$qc_reference, "ltQC")
+    updateSelectInput(session, "new_drift", choices = setdiff(VALID_DRIFT_METHODS, if (b) "tiger"))
+    updateSelectInput(session, "new_batch", choices = setdiff(VALID_BATCH_METHODS, if (b) c("pmp_qcrsc", "batchcorr")))
+  })
   observeEvent(input$add_recipe, {
     r <- paste(input$new_drift, input$new_basis, input$new_batch, sep = ":")
     problems <- check_method_spec_legality(parse_correction_method_spec(r))
