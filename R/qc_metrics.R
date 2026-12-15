@@ -1,12 +1,9 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # Output helpers
 #
-# Each method/feature-set combination is written as a single multi-sheet
-# workbook (via write_results_workbook) rather than separate files:
-#   Peak_table       — feature abundance matrix
-#   Feature_metadata — mz, rt, adduct, QC metrics, MSDIAL annotations
-#   Cluster_info     — cluster membership (only present when se is clustered)
-#   Settings         — run parameters and loaded package versions
+# One multi-sheet workbook per method/feature set (write_results_workbook()):
+# Peak_table, Feature_metadata (same columns for every input), Cluster_info
+# (only when se is clustered) and Settings (run parameters, package versions).
 # ─────────────────────────────────────────────────────────────────────────────
 
 
@@ -18,15 +15,14 @@ build_peak_table <- function(se) {
 }
 
 
-# Resolve MSDIAL annotations for each feature in `se`, filling in a name from
-# a cluster member when the representative feature itself has no metabolite
-# name. Returns annot_df rows reordered/matched to rownames(se), with an
-# Annotation_source column noting where each row's data came from.
+# annot_df rows (standard_annotations(), R/notame_format.R) matched to
+# rownames(se). A representative feature with no metabolite name takes the row
+# of its first annotated cluster member; Annotation_source records which.
 resolve_annotations <- function(se, annot_df) {
   ids <- rownames(se)
   rd  <- as.data.frame(rowData(se), check.names = FALSE)
 
-  name_col     <- "Metabolite name"
+  name_col     <- "Metabolite_name"
   is_annotated <- function(x) !is.na(x) & nchar(trimws(x)) > 0 & !grepl("^Unknown$", x, ignore.case = TRUE)
 
   out <- annot_df[match(ids, annot_df$Feature_ID), , drop = FALSE]
@@ -54,30 +50,21 @@ resolve_annotations <- function(se, annot_df) {
 }
 
 
-# "Client"-facing feature metadata: mz, rt, adduct, QC metrics, and a curated
-# subset of resolved MSDIAL annotations (identity + fill/S-N quality scores),
-# merged by Feature_ID. The raw MSDIAL annotation table carries dozens of
-# columns (alignment ID, spectral match scores, spectrum reference file,
-# comments, etc.) that aren't useful in client-facing output, so only the
-# metabolite identity and fill/S-N columns are kept.
+# Feature metadata, same columns for every input: Feature_ID, m/z, RT,
+# ANNOTATION_COLS (empty where the input has none), Annotation_source, QC metrics.
 build_feature_metadata <- function(se, annot_df) {
-  rd   <- as.data.frame(rowData(se), check.names = FALSE)
-  keep <- grep("mz|rt|RSD|D_ratio|adduct", colnames(rd), ignore.case = TRUE)
-  meta <- cbind(Feature_ID = rownames(rd), rd[, keep, drop = FALSE])
-
-  annot      <- resolve_annotations(se, annot_df)
-  annot_keep <- grep("^Feature_ID$|Metabolite name|Annotation_source|fill|S/N",
-                     colnames(annot), ignore.case = TRUE)
-  annot      <- annot[, annot_keep, drop = FALSE]
-
-  merged <- merge(meta, annot, by = "Feature_ID", all.x = TRUE, sort = FALSE)
-  merged[match(meta$Feature_ID, merged$Feature_ID), ]
+  rd    <- as.data.frame(rowData(se), check.names = FALSE)
+  annot <- resolve_annotations(se, annot_df)
+  cbind(Feature_ID = rownames(rd),
+        rd[, c("Average_Mz", "Average_Rt_min"), drop = FALSE],
+        annot[, c(ANNOTATION_COLS, "Annotation_source"), drop = FALSE],
+        rd[, grep("RSD|D_ratio", colnames(rd)), drop = FALSE],
+        row.names = NULL)
 }
 
 
-# Cluster membership table (cluster ID, member features, size, MPA). Returns
-# NULL when `se` carries no cluster columns, i.e. it hasn't been through
-# cluster_features()/compress_clusters().
+# Cluster membership table, or NULL when `se` has no cluster columns (not run
+# through cluster_features()/compress_clusters()).
 build_cluster_info <- function(se) {
   rd   <- as.data.frame(rowData(se), check.names = FALSE)
   keep <- grep("cluster|mpa", colnames(rd), ignore.case = TRUE)
@@ -102,10 +89,8 @@ build_software_df <- function() {
 }
 
 
-# Write one multi-sheet results workbook for a feature set. settings_df is a
-# Parameter/Value data.frame (run parameters + per-call context such as
-# method and feature-set label); a package-versions table is appended below
-# it on the same sheet.
+# settings_df is a Parameter/Value data.frame; package versions go below it on
+# the Settings sheet.
 write_results_workbook <- function(se, annot_df, settings_df, file) {
   tryCatch({
     wb <- createWorkbook()
@@ -131,10 +116,9 @@ write_results_workbook <- function(se, annot_df, settings_df, file) {
 }
 
 
-# t-SNE perplexity scaled to sample count, for save_QC_plots(). Rtsne requires
-# perplexity < (n-1)/3; the package default of 30 needs ~91+ samples to satisfy
-# that, so smaller runs would otherwise error (silently, since save_QC_plots is
-# called inside tryCatch) instead of producing a plot.
+# t-SNE perplexity for save_QC_plots(). Rtsne needs perplexity < (n-1)/3, so
+# the default 30 fails below ~91 samples, and the tryCatch around
+# save_QC_plots() hides the error (the plot is just missing).
 safe_perplexity <- function(n, max_perplexity = 30) max(2, min(max_perplexity, floor((n - 1) / 3)))
 
 
@@ -142,46 +126,21 @@ safe_perplexity <- function(n, max_perplexity = 30) max(2, min(max_perplexity, f
 # Batch quality summary
 # ─────────────────────────────────────────────────────────────────────────────
 
-# Per-sample (per-injection) detection percentage and total ion current --
-# what fraction of the final, already feature-filtered feature set was
-# actually detected in each individual injection, and how much total signal
-# it carried, before any imputation. Report-only: no sample is removed or
-# flagged here, unlike MIN_QC_SAMPLE_DETECTION's QC/ltQC-only check earlier
-# in the pipeline. Covers every sample (QC, ltQC, and Sample alike),
-# specifically to close the gap that check leaves -- a failed or partial
-# biological-sample injection currently has no dedicated check at all, since
-# the feature-level detection filters look the other way (what fraction of
-# *samples* detect a feature, not what fraction of *features* a given sample
-# detects) and would barely move from a single bad injection averaged across
-# many samples. Intended for downstream outlier screening (e.g. flagging
-# low-detection or low-TIC injections before statistical analysis), not for
-# anything inside this pipeline to act on.
-#
-# TIC here is the sum of this sample's detected (non-missing) feature
-# intensities in the aligned table -- a proxy for the true chromatographic
-# TIC, not a re-derivation from raw scan data, which this pipeline never
-# sees. Computed with na.rm = TRUE on the pre-imputation matrix, so a
-# missing feature contributes nothing rather than an invented placeholder
-# value inflating the sum.
-# TRUE where a value counts as detected: present and, when a detection mask
-# is given (XCMS input with IN_DETECTED_TABLE), detected as a peak rather
-# than gap-filled. Used by every detection-based filter and report.
-# `detected_mask` is a Feature_ID x Sample_ID
-# logical matrix; rows/columns are looked up by name, so it stays aligned
-# however `se` has been subset.
+# TRUE where a value counts as detected: present and, for XCMS input with
+# IN_DETECTED_TABLE, a real peak rather than gap-filled. Used by every
+# detection-based filter and report. `detected_mask` (Feature_ID x Sample_ID)
+# is indexed by name, so it stays aligned however `se` was subset.
 detected_matrix <- function(se, detected_mask = NULL) {
   det <- !is.na(assay(se, 1))
   if (!is.null(detected_mask)) det <- det & detected_mask[rownames(se), colnames(se), drop = FALSE]
   det
 }
 
-# Which batch is removing features in the per-batch detection filters.
-# `fail` is a feature x batch logical matrix (TRUE = the feature misses the
-# bar in that batch, columns named by batch); a feature is kept when it
-# passes in >= pass_frac of batches. Per batch, over the removed features:
-# `failed` = fails in this batch (a feature failing in several batches counts
-# in each), `failed_alone` = fails in this batch and in no other. So
-# removed = sum(failed_alone) + attr(, "n_multi") (features failing in 2+).
+# Which batches remove features in a per-batch detection filter. `fail` is a
+# feature x batch logical matrix (TRUE = misses the bar there; columns named by
+# batch); a feature is kept when it passes in >= pass_frac of batches. Per
+# batch, over removed features: `failed` = fails here, `failed_alone` = fails
+# only here. removed = sum(failed_alone) + attr(, "n_multi").
 batch_veto_counts <- function(fail, pass_frac = 1) {
   removed <- rowMeans(!fail) < pass_frac
   n_fail  <- rowSums(fail)
@@ -195,12 +154,10 @@ batch_veto_counts <- function(fail, pass_frac = 1) {
 }
 
 # Greedy what-if for the same filter: repeatedly drop the batch whose removal
-# keeps the most extra features. Ties (including "no single batch gains
-# anything", common when weak batches fail the same features together) go to
-# the batch failing the most still-removed features, so the search keeps going
-# until max_steps or until no batch fails any removed feature. Only this
-# filter is re-evaluated (other filters and sample counts would change too),
-# so read it as "which batches are driving the removal", not an exact count.
+# keeps the most extra features. Ties (often zero gain, when weak batches fail
+# the same features together) go to the batch failing the most still-removed
+# features. Only this filter is re-evaluated, so read it as "which batches
+# drive the removal", not an exact count.
 # Returns data.frame(step, Batch, features_regained, features_kept).
 batch_drop_gain <- function(fail, pass_frac = 1, max_steps = 10) {
   kept_rows <- function(cols) if (length(cols) == 0) rep(FALSE, nrow(fail)) else
@@ -222,25 +179,19 @@ batch_drop_gain <- function(fail, pass_frac = 1, max_steps = 10) {
   out
 }
 
-# Batch rules, run after the sample-level removals and before the
-# detection-based feature filters, so a bad batch is gone before it can
-# remove features. A batch is flagged when:
-#   1. its median missingness per biological sample (share of features with
-#      no value at all; gap-filled values count as present) is more than
-#      mad_k MADs above the median across batches (one-sided; R's mad() is
-#      SD-scaled, so k reads like a z-score; 5 by default, lenient on purpose so
-#      only clearly broken batches go -- Leys et al. 2013 suggest 2.5 for outliers).
-#      Missing values in the final table are the usual data-quality measure
-#      (as in the 80% rule); biological samples only, because batches differ
-#      in how many pooled QCs they have and QCs have fewer missing values.
-#      Skipped with fewer than min_batches batches or a zero MAD;
-#   2. more than max_removed_frac of its injections were excluded or removed
-#      (sheet exclusions, IN_SAMPLE_QC, detection rate, QC outliers);
+# Batch rules, run after sample removals and before the detection-based
+# feature filters, so a bad batch can't remove features. A batch is flagged when:
+#   1. its median missingness per biological sample (NA share; gap-filled
+#      counts as present) is more than mad_k MADs above the across-batch median
+#      (one-sided; mad() is SD-scaled, so k reads like a z-score). Default 5 is
+#      lenient on purpose; Leys et al. 2013 suggest 2.5. Biological samples
+#      only, as batches differ in QC count and QCs have fewer NAs. Skipped with
+#      < min_batches batches or zero MAD;
+#   2. more than max_removed_frac of its injections were excluded or removed;
 #   3. fewer than min_samples biological samples remain.
 # mad_k = 0, max_removed_frac = 1 and min_samples = 0 switch a rule off.
-# `n_removed` = named vector, injections removed per batch. Returns one row
-# per batch with the metrics and `flag_reason` (NA = passes); the
-# across-batch median and MAD are attributes.
+# `n_removed`: named vector, injections removed per batch. Returns one row per
+# batch with `flag_reason` (NA = passes); median and MAD as attributes.
 batch_qc_table <- function(se, n_removed, mad_k = 5, max_removed_frac = 1,
                            min_samples = 10, min_batches = 5) {
   cd    <- as.data.frame(colData(se))
@@ -284,6 +235,11 @@ batch_qc_table <- function(se, n_removed, mad_k = 5, max_removed_frac = 1,
   out
 }
 
+# Per-injection detection % (share of the final feature set) and TIC, before
+# imputation, for every sample type. Report-only, for downstream outlier
+# screening: the feature-level filters barely notice one bad injection.
+# TIC = sum of non-missing intensities in the aligned table (gap-filled values
+# included), a proxy for the chromatographic TIC.
 report_sample_detection <- function(se, file = NULL, detected = NULL) {
   mat <- assay(se, 1)
   cd  <- as.data.frame(colData(se))
@@ -308,6 +264,17 @@ report_sample_detection <- function(se, file = NULL, detected = NULL) {
 
   if (!is.null(file)) write.csv(out, file, row.names = FALSE)
   invisible(out)
+}
+
+# LOW_INT_FILTER: keep a feature if the median of its measured sQC values
+# reaches `cutoff`. The pooled QC is the average study sample; how often a
+# feature is detected is left to the detection filters. A feature without any
+# measured sQC value is removed. Returns a logical keep-vector.
+low_intensity_keep <- function(se, cutoff) {
+  qc <- assay(se)[, colData(se)$QC == "QC", drop = FALSE]
+  if (ncol(qc) == 0) stop("LOW_INT_FILTER needs sQC injections, and there are none.")
+  qc_median <- apply(qc, 1, median, na.rm = TRUE)
+  !is.na(qc_median) & qc_median >= cutoff
 }
 
 # QC_RSD_FILTER (pre-correction): per feature, robust QC RSD (MAD/median) is
@@ -335,15 +302,10 @@ qc_rsd_filter_keep <- function(se, threshold) {
   n_eval == 0 | n_fail / pmax(n_eval, 1) < 0.5
 }
 
-# Reports per-batch missingness and a single quality score for a quick
-# at-a-glance overview. Printed to the console and saved as a CSV.
-#
-# Quality score: median robust QC RSD (MAD/median) across all features with
-# >= 2 finite QC observations in the batch. Lower = more reproducible QC signal.
-# NA when a batch has fewer than 2 QC samples.
-#
-# Missingness: fraction of biological (Sample) cells in that batch that are
-# not detected (NA, or gap-filled when `detected` comes from detected_matrix()).
+# Per-batch overview, printed and saved as CSV. median_QC_RSD_pct: median
+# robust QC RSD (MAD/median) over features with >= 2 positive QC values; NA
+# with < 2 QC. missingness_pct: share of Sample cells not detected (NA, or
+# gap-filled when `detected` comes from detected_matrix()).
 report_batch_summary <- function(se, file = NULL, detected = NULL) {
   mat     <- assay(se, 1)
   if (is.null(detected)) detected <- !is.na(mat)
@@ -401,9 +363,9 @@ report_batch_summary <- function(se, file = NULL, detected = NULL) {
 # QC evaluation utilities
 # ─────────────────────────────────────────────────────────────────────────────
 
-# Robust RSD (MAD / median) of the ltQC samples, one value per feature.
-# min_det_frac: minimum fraction of ltQC samples that must be non-NA (pre-imputation
-# proxy — features below this get NA, to avoid imputed-value artefacts).
+# Robust RSD (MAD / median) of the ltQC samples, one value per feature. NA
+# unless >= min_det_frac of ltQC values were observed before imputation
+# (`mask`, else non-NA), so imputed values don't drive the RSD.
 ltqc_rsd_per_feature <- function(se, min_det_frac = 0.5, mask = NULL) {
   ltqc_idx <- which(colData(se)$QC == "ltQC")
   if (length(ltqc_idx) < 2) return(rep(NA_real_, nrow(se)))
@@ -426,18 +388,11 @@ eval_ltqc <- function(se, min_det_frac = 0.5, mask = NULL) {
 }
 
 
-# Compute MAD(reference_group) / MAD(Sample) per feature. reference_group
-# defaults to "ltQC" (the unbiased choice used everywhere else in this
-# pipeline, since ltQC is never used to fit any correction method) but can be
-# set to "QC" instead -- legitimate specifically for evaluating a method that
-# also never fits on QC (e.g. WaveICA2.0, which fits only on injection order),
-# where QC is just as much a genuine held-out reference as ltQC, and often
-# has more samples to draw on.
-# min_det_frac: minimum fraction of originally-detected values required in BOTH
-# the reference group and sample group to include a feature (uses
-# pre-imputation mask when available to avoid artefacts from imputed values).
-# ref_dratio_per_feature() gives one value per feature (NA where it can't be
-# computed); eval_ltqc_dratio() the median across features.
+# MAD(reference_group) / MAD(Sample) per feature, NA where it can't be
+# computed; eval_ltqc_dratio() gives the median. "ltQC" is unbiased (it never
+# fits a correction). "QC" is fair only for methods that never fit on QC (e.g.
+# WaveICA, batch labels only), and often has more samples. Both groups
+# need >= min_det_frac of values observed before imputation (`mask`).
 ref_dratio_per_feature <- function(se, min_det_frac = 0.5, mask = NULL, reference_group = "ltQC") {
   ref_idx    <- which(colData(se)$QC == reference_group)
   sample_idx <- which(colData(se)$QC == "Sample")
@@ -447,13 +402,9 @@ ref_dratio_per_feature <- function(se, min_det_frac = 0.5, mask = NULL, referenc
   vapply(seq_len(nrow(mat)), function(i) {
     lt <- mat[i, ref_idx]
     sm <- mat[i, sample_idx]
-    # `mask`, when supplied, reflects detection status BEFORE this
-    # correction ran -- it says nothing about whether the correction itself
-    # left a finite value there. AND in is.finite() unconditionally so a
-    # non-finite value a correction method introduces (e.g. a degenerate
-    # ComBat/WaveICA fit) is always excluded here rather than reaching
-    # mad(), which would otherwise return NA and turn `denom == 0` into
-    # `NA == 0` -- an uncaught "missing value where TRUE/FALSE needed".
+    # `mask` is detection before correction, so also require is.finite(): a
+    # non-finite value from a degenerate fit (ComBat/WaveICA) would make mad()
+    # NA and `denom == 0` an error.
     ok_lt <- (if (has_mask) mask[i, ref_idx]    else TRUE) & is.finite(lt)
     ok_sm <- (if (has_mask) mask[i, sample_idx] else TRUE) & is.finite(sm)
     if (mean(ok_lt) < min_det_frac || mean(ok_sm) < min_det_frac) return(NA_real_)
@@ -468,27 +419,22 @@ eval_ltqc_dratio <- function(se, min_det_frac = 0.5, mask = NULL, reference_grou
   median(ref_dratio_per_feature(se, min_det_frac, mask, reference_group), na.rm = TRUE)
 }
 
-# QC_REFERENCE = ltQC: per-feature ltQC RSD and ltQC D-ratio (MAD(ltQC) /
-# MAD(Sample)), the study-wide precision measures when sQC pools are made per
-# batch. Same rules as the ltQC metrics in method_comparison.csv (observed
-# values only, >= 50% observed); NA where they can't be computed.
+# QC_REFERENCE = ltQC: per-feature ltQC RSD and D-ratio, the study-wide
+# precision measures when sQC pools are made per batch. Same rules as the ltQC
+# metrics in method_comparison.csv.
 add_ltqc_quality <- function(se, mask = NULL) {
   rowData(se)$ltQC_RSD_r     <- ltqc_rsd_per_feature(se, mask = mask)
   rowData(se)$ltQC_D_ratio_r <- ref_dratio_per_feature(se, mask = mask)
   se
 }
 
-# PCA scores used by every PCA-based check here (eval_dist_ratio(),
-# detect_qc_outliers()): log2 intensities, zero-variance features dropped,
-# each feature centred and scaled to unit variance, top n_pcs components.
-# log2 matches the rest of the pipeline (drift fits, ComBat, PERMANOVA,
-# within_batch_dist_r) and stops a few extreme raw values driving the PCs;
-# the scaling stops high-variance features dominating. `mat` is samples x
-# features and must have no NA (impute first); returns NULL if it does or if
-# the PCA can't be computed. Non-positive/infinite values (e.g. WaveICA
-# overshoot, before the pipeline's own floor) are floored to half the
-# feature's smallest positive value, the same rule as clamp_nonpositive();
-# features with no positive value are dropped.
+# PCA scores for every PCA-based check (eval_dist_ratio(), detect_qc_outliers()):
+# log2, zero-variance features dropped, unit-variance scaled, top n_pcs. log2
+# stops a few extreme values driving the PCs; scaling stops high-variance
+# features dominating. `mat` is samples x features with no NA (impute first);
+# returns NULL otherwise or if PCA fails. Non-positive/infinite values (e.g. a
+# fitted trend crossing zero) become half the feature's smallest positive
+# value, as in clamp_nonpositive(); features with no positive value are dropped.
 log2_pca_scores <- function(mat, n_pcs) {
   if (anyNA(mat)) return(NULL)
   dims <- dim(mat)
@@ -508,12 +454,9 @@ log2_pca_scores <- function(mat, n_pcs) {
   if (is.null(pca)) NULL else pca$x
 }
 
-# Compute median pairwise euclidean distance ratio between two sample groups
-# in PCA space (see log2_pca_scores()).
-# Returns median(dist_group1) / median(dist_group2).
-# Lower = group1 is tighter relative to group2.
-# Use group1="QC"   for the biased (fitted) version of multivariate D_ratio.
-# Use group1="ltQC" for the unbiased held-out version.
+# Median pairwise distance within group1 / within group2, in PCA space
+# (log2_pca_scores()). Lower = group1 tighter. group1 = "ltQC" is the held-out
+# version; "QC" is biased for methods fitted on QC.
 eval_dist_ratio <- function(se, group1 = "ltQC", group2 = "Sample", n_pcs = 20) {
   idx1 <- which(colData(se)$QC == group1)
   idx2 <- which(colData(se)$QC == group2)
@@ -528,53 +471,26 @@ eval_dist_ratio <- function(se, group1 = "ltQC", group2 = "Sample", n_pcs = 20) 
   median(d1) / median(d2)
 }
 
-# Returns column indices (into `data`) of QC/ltQC samples that are
-# multivariate outliers relative to their own batch's OTHER samples of the
-# same group, in PCA space. Complements MIN_QC_SAMPLE_DETECTION
-# (missingness-rate-based): that check catches a sample that failed to
-# detect most features (empty injection, instrument failure); this one
-# catches a sample that detects plenty of features but whose intensity
-# PROFILE is anomalous (contamination, carryover, a degrading/recovering
-# column) -- a failure mode detection-rate is structurally blind to.
-#
-# Run per batch, not pooled across the whole run: QC/ltQC intensities differ
-# systematically between batches before any correction has happened, so
-# pooling would either mask a real within-batch outlier under the larger
-# between-batch spread, or flag a perfectly normal QC just because its batch
-# differs from others.
-#
-# `data` should already have MIN_QC_SAMPLE_DETECTION's badly-detected samples
-# removed before this runs -- including them here would distort the very
-# centroid this check compares everyone else against.
-#
-# Distance is Euclidean, in PCA score space (log2, unit-variance scaled,
-# top n_pcs -- see log2_pca_scores()), from each sample to the
-# per-batch group's median score (robust centroid). A sample is flagged if
-# its distance exceeds median(distances) + mad_k * mad(distances) -- a
-# robust (MAD-based, not SD-based) outlier rule, consistent with this
-# pipeline's general preference for MAD/median over mean/SD given how
-# outlier-prone metabolomics intensity data is. Batches with fewer than
-# min_n samples of this group are skipped.
-#
-# min_n's practical floor is 3, not lower: with 3 points, PCA correctly caps
-# at 2 dimensions (n-1) and MAD of 3 distances is well-defined, if a crude
-# spread estimate -- weak power, but not meaningless. At 2 points there's no
-# third reference to establish what "typical spread" looks like at all, so
-# neither could ever be meaningfully called the outlier. ltQC groups in
-# particular are often exactly 3 per batch by design (one long-term QC
-# injected a few times per batch, not throughout it like regular QC) --
-# min_n=3 is the default specifically so that case still gets checked rather
-# than silently skipped every time.
+# Column indices of `group` (QC/ltQC) samples that are multivariate outliers
+# within their own batch's samples of that group. Catches an odd intensity
+# profile (contamination, carryover, column problems) that the detection-rate
+# check (MIN_QC_SAMPLE_DETECTION) can't see; run that first, as badly detected
+# samples would distort the centroid. Per batch, because batches differ before
+# correction: pooling would hide real outliers or flag normal QCs.
+# Distance = Euclidean from the batch's median PCA score (log2_pca_scores());
+# flagged above median + mad_k * MAD. Batches with < min_n samples are skipped.
+# min_n = 3 is the floor (2 points can't define a typical spread) and the
+# default, so designs with 3 ltQC per batch are still checked.
 detect_qc_outliers <- function(data, group, min_n = 3, mad_k = 5, n_pcs = 5) {
   cd      <- as.data.frame(colData(data))
   mat_imp <- assay(lod2_impute(data), 1)  # local imputation, just for this diagnostic
   batches <- unique(cd$Batch)
   flagged <- integer(0)
-  skipped <- character(0)  # batches skipped for insufficient/degenerate data, with reason
+  skipped <- character(0)  # skipped batches, with reason
 
   for (b in batches) {
     idx <- which(cd$Batch == b & cd$QC == group)
-    if (length(idx) == 0) next  # group not present in this batch at all -- not worth reporting
+    if (length(idx) == 0) next  # group absent here: not reported as a skip
     if (length(idx) < min_n) {
       skipped <- c(skipped, paste0(b, " (", length(idx), " < ", min_n, ")"))
       next
@@ -587,7 +503,7 @@ detect_qc_outliers <- function(data, group, min_n = 3, mad_k = 5, n_pcs = 5) {
     dists    <- sqrt(rowSums(sweep(scores, 2, centroid)^2))
 
     mad_dist <- mad(dists)
-    if (mad_dist == 0) next  # every point equidistant from centroid -- nothing to flag, not a skip
+    if (mad_dist == 0) next  # no spread to judge against: nothing to flag, not a skip
     med_dist <- median(dists)
     thresh   <- med_dist + mad_k * mad_dist
     bad_pos  <- which(dists > thresh)
@@ -612,20 +528,13 @@ detect_qc_outliers <- function(data, group, min_n = 3, mad_k = 5, n_pcs = 5) {
 }
 
 
-# Compute within-batch pairwise Euclidean distance preservation.
-# For each batch, computes all pairwise distances between biological samples in
-# both corrected and raw data, then correlates the two distance vectors (Spearman).
-# Returns the median correlation across batches.
-#
-# This avoids the cross-batch confound a feature-wise correlation would have:
-# within a batch the batch offset is constant and does not inflate pairwise
-# distances, so raw within-batch distances already reflect biology.
-#
-# Distances are on log2 values, so every feature contributes on a comparable
-# scale (on raw intensities a handful of the most abundant features would
-# dominate). Only cells observed in the raw data are used, in both matrices,
-# so imputed values in the corrected data don't enter the comparison (dist()
-# skips missing coordinates and rescales).
+# Per batch, Spearman correlation between corrected and raw (`ref_mat`,
+# features x samples, matched by name) pairwise distances of biological
+# samples; returns the median over batches. Within a batch the batch offset is
+# constant, so raw distances already reflect biology. log2 values, so the most
+# abundant features don't dominate. Only cells observed in the raw data are
+# used, in both matrices, so imputed values don't count (dist() skips missing
+# coordinates and rescales).
 eval_within_batch_dist_preservation <- function(se, ref_mat) {
   if (is.null(ref_mat)) return(NA_real_)
 
@@ -669,9 +578,8 @@ eval_within_batch_dist_preservation <- function(se, ref_mat) {
 }
 
 
-# Median R² of batch as a factor across biological samples, per feature.
-# Computed entirely on corrected data — no raw reference needed.
-# Lower = less remaining batch structure after correction.
+# Median per-feature R² of batch (as a factor) across biological samples.
+# Lower = less batch structure left after correction.
 eval_remaining_batch_r2 <- function(se) {
   samp_idx <- which(colData(se)$QC == "Sample")
   if (length(samp_idx) < 4) return(NA_real_)
@@ -700,27 +608,12 @@ eval_remaining_batch_r2 <- function(se) {
 }
 
 
-# Median absolute Spearman correlation of `group` sample abundances with
-# injection order, computed per feature per batch, then summarised as median
-# across all feature × batch combinations.
-# Computed entirely on corrected data — no raw reference needed.
-# Lower = less remaining within-batch drift after correction.
-#
-# group = "QC" checks whether the samples several methods (loess/huber's
-# QC-based fit, notame's RUV, pmp_qcrsc, cordbat) drift-corrected AGAINST are
-# themselves still drifting -- a pass there is partly circular for QC-fit
-# methods, same reasoning as eval_qc_homogeneity()'s group parameter.
-# group = "ltQC" is the unbiased, held-out equivalent, but inherits QC-tier's
-# small-n-per-batch caveat, and can be unusable if ltQC coverage is uneven
-# across batches (see eval_qc_homogeneity()'s documentation).
-# group = "Sample" tests the thing that actually matters -- did the
-# correction curve, once extrapolated from QC/ltQC onto Sample, actually
-# remove Sample's own drift, not just QC's. Not circular even for QC-fit
-# methods (Sample is never the fitting target), and typically has far more
-# observations per batch than QC/ltQC, giving this the most statistical
-# power of the three. Relies on injection order being independent of
-# biological grouping (proper randomisation) -- an assumption already shared
-# by every other batch/drift metric in this file, not a new one.
+# Median |Spearman cor| of `group` abundances with injection order, per
+# feature per batch, then the median over all feature x batch pairs. Lower =
+# less drift left. "QC" is partly circular for methods fitted on QC; "ltQC" is
+# held out but has few samples per batch; "Sample" is not circular, has the
+# most power, and shows whether the fitted curve removed the samples' own
+# drift. Assumes injection order is randomised with respect to biology.
 eval_remaining_drift <- function(se, group = c("QC", "ltQC", "Sample")) {
   group <- match.arg(group)
   grp_idx <- which(colData(se)$QC == group)
@@ -750,35 +643,19 @@ eval_remaining_drift <- function(se, group = c("QC", "ltQC", "Sample")) {
 }
 
 
-# Test whether a pooled reference group (QC or ltQC) forms a single homogeneous
-# population after correction, using PERMANOVA (centroid) and PERMDISP
-# (dispersion) from vegan. Requires vegan; returns NAs silently if not
-# installed or fewer than 2 batches.
-#
-# group = "QC" tests the same samples several methods (RUV-S, basis="qc"
-# drift correction, pmp_qcrsc, cordbat) use to *fit* their correction — a
-# pass there is partly circular, since the correction was built to make QC
-# match across batches. group = "ltQC" tests samples never used to fit any
-# correction, so a batch signature found there is unbiased evidence of a
-# real, unaddressed technical effect (assuming ltQC is genuinely the same
-# reference material injected throughout — no biological variation to
-# confound the result, unlike testing this on Sample). Prefer ltQC when
-# available; with as few as ~3 ltQC per batch the test is underpowered (weak
-# ability to detect a real but modest batch effect), so treat a non-significant
-# result as "no strong evidence found," not proof of no batch effect — a
-# significant result at that sample size is the more trustworthy direction.
-#
-#   {group}_permanova_r2  — R²(Batch) from PERMANOVA on the group; lower = better
-#   {group}_permanova_p   — p-value; want > 0.05 (centroids don't differ by batch)
-#   {group}_permdisp_p    — p-value from PERMDISP; want > 0.05 (homogeneous spread)
+# Do QC or ltQC samples still differ by batch after correction? PERMANOVA
+# (centroids) and PERMDISP (spread) from vegan, on log2 values. Returns
+# list(permanova_r2, permanova_p, permdisp_p), all NA without vegan or with too
+# few samples/batches. "QC" is partly circular for methods fitted on QC. "ltQC"
+# is unbiased, but with ~3 per batch underpowered: a non-significant result is
+# weak evidence of no batch effect, a significant one is trustworthy.
 eval_qc_homogeneity <- function(se, group = "QC") {
   na_out <- list(permanova_r2 = NA_real_,
                  permanova_p  = NA_real_,
                  permdisp_p   = NA_real_)
 
   qc_idx   <- which(colData(se)$QC == group)
-  # Batches with a single sample of this group can't contribute within-batch
-  # spread; leave them out rather than making the whole test NA.
+  # Drop single-sample batches (no within-batch spread) rather than fail the test.
   batch_all <- as.character(colData(se)$Batch[qc_idx])
   qc_idx    <- qc_idx[batch_all %in% names(which(table(batch_all) >= 2))]
   if (length(qc_idx) < 4) return(na_out)
@@ -823,21 +700,10 @@ eval_qc_homogeneity <- function(se, group = "QC") {
        permdisp_p   = disp_p)
 }
 
-# Median pairwise Pearson correlation among all samples of `group` (QC or
-# ltQC), on log2-transformed intensities, pooled across the whole dataset
-# rather than per batch. Report-only -- not used to select or optimize
-# anything, unlike D-ratio/dist_ratio elsewhere in this pipeline. This is the
-# classic QC-reproducibility metric from the untargeted metabolomics
-# literature (e.g. the original WaveICA paper's own headline number: "the
-# average Pearson correlation coefficients for all peaks of the QCS increased
-# from 0.872 to 0.972").
-#
-# Pooling across the whole dataset, rather than per batch, is deliberate: the
-# intended interpretation of this metric is "how consistent are my technical
-# replicates across the entire study" -- a pooled number will incidentally
-# still reflect any remaining batch effect (QCs from different batches
-# correlating worse than QCs within the same batch pulls the pooled median
-# down), which is a feature for an informational summary number, not a flaw.
+# Median pairwise Pearson correlation of log2 intensities among `group`
+# samples. Report-only. The classic QC-reproducibility metric (e.g. the WaveICA
+# paper, Deng et al. 2019). Pooled over all batches on purpose: leftover batch
+# effect lowers it, which a study-wide summary should show.
 eval_qc_correlation <- function(se, group = "QC") {
   idx <- which(colData(se)$QC == group)
   if (length(idx) < 2) return(NA_real_)
@@ -852,89 +718,14 @@ eval_qc_correlation <- function(se, group = "QC") {
 }
 
 
-# Save per-feature QC metrics and a one-row summary for one correction method.
-# Files are written to interdir so results from multiple methods can be compared.
-#
-# Key metrics:
-#   ltqc_median_RSD_r      — median robust RSD of held-out ltQC samples (unbiased)
-#   ltqc_median_D_ratio    — MAD(ltQC) / MAD(Sample); per-feature, unbiased
-#   ltqc_dist_ratio        — median pairwise dist(ltQC) / dist(Sample) in PCA space
-#                            (log2, unit-variance scaled; see log2_pca_scores())
-#   RSD_r                  — robust RSD of pooled QC samples
-#   D_ratio_r              — MAD(QC) / MAD(Sample); lower = better separation
-#   median_sample_MAD      — median of per-feature MAD across biological samples
-#   within_batch_dist_r    — median Spearman cor of within-batch pairwise distances
-#                            (corrected vs raw, log2, raw-observed cells only);
-#                            unaffected by between-batch structure
-#   ltqc_used_in_selection — TRUE if this recipe used ltQC to choose a parameter or
-#                            to keep/discard a correction (ComBat auto, hybrid
-#                            validation, drift=auto's samples tier, a WaveICA search
-#                            on ltQC). Its ltqc_* metrics and composite_score are
-#                            then optimistic relative to recipes that never saw ltQC.
-#   remaining_batch_r2     — median R² of batch as factor on biological samples;
-#                            lower = less remaining batch effect
-#   remaining_drift_r      — median absolute Spearman cor of QC abundance with
-#                            injection order within batches; lower = less drift remaining
-#   qc_permanova_r2        — R²(Batch) from PERMANOVA on QC samples (lower = better).
-#                            QC is used to *fit* several correction methods, so this
-#                            is a partly circular check for those methods — see
-#                            ltqc_permanova_r2 for the unbiased version.
-#   qc_permanova_p         — p-value; want > 0.05 (QC don't cluster by batch)
-#   qc_permdisp_p          — PERMDISP p-value; want > 0.05 (homogeneous QC spread)
-#   ltqc_permanova_r2      — as qc_permanova_r2 but on ltQC, which is never used to fit
-#                            any correction — an unbiased (if underpowered at typical
-#                            ltQC counts) check for a remaining batch signature
-#   ltqc_permanova_p       — p-value; want > 0.05 (ltQC don't cluster by batch)
-#   ltqc_permdisp_p        — PERMDISP p-value; want > 0.05 (homogeneous ltQC spread)
-#   qc_median_correlation  — median pairwise Pearson correlation among QC samples
-#                            (log2 scale, pooled across the whole dataset); report-only,
-#                            the classic QC-reproducibility metric from the literature
-#   ltqc_median_correlation — as qc_median_correlation but on ltQC (unbiased, same
-#                            caveat as ltqc_permanova_r2 re: typical ltQC counts)
-#   sample_median_correlation — as qc_median_correlation but on Sample; a reference
-#                            point for the two above, since a raw correlation value
-#                            isn't interpretable alone -- e.g. QC/ltQC correlation
-#                            close to Sample's own is a red flag, not a good sign,
-#                            even if the absolute number looks high
-#   sample_remaining_drift_r — remaining_drift_r computed on Sample instead of QC
-#                            (see eval_remaining_drift()'s group parameter) -- tests
-#                            whether the correction curve actually removed drift from
-#                            the data that matters, not just from QC itself
-#   composite_score        — geometric mean of (1-ltqc_permanova_r2), (1-sample_remaining_drift_r),
-#                            within_batch_dist_r (floored at 0) -- see
-#                            composite_correction_score()'s documentation
-#
-
-# Single-number summary combining the three things worth optimising for
-# jointly -- reduced batch effect, reduced drift, and preserved sample
-# variability -- as a geometric mean, not a weighted sum. A weighted sum
-# would let a method compensate a bad score on one axis with good scores on
-# the others (e.g. destroying real biological variance to buy a better
-# batch-removal number); geometric mean penalises any single weak dimension
-# much more heavily, which matches wanting all three simultaneously rather
-# than trading them off against each other.
-#
-# Each input is chosen for being full-feature-space (not PCA-truncated) and,
-# where possible, unbiased (never used to fit the correction being scored):
-#   ltqc_permanova_r2         -- batch: R^2(Batch) on ltQC, never used to fit
-#                                 any correction (see eval_qc_homogeneity())
-#   sample_remaining_drift_r  -- drift: residual |cor(intensity, injection
-#                                 order)| on Sample itself, not just QC (see
-#                                 eval_remaining_drift()'s group parameter)
-#   within_batch_dist_r       -- preserved variability: correlation between
-#                                 corrected and raw within-batch pairwise
-#                                 sample distances (see
-#                                 eval_within_batch_dist_preservation())
-#
-# All three are already R^2/correlation-based quantities naturally bounded
-# in [0,1] (batch/drift are flipped to a "goodness" scale via 1-x first), so
-# no further rescaling is needed -- avoids an arbitrary min-max
-# normalisation across whichever methods happen to be in a given comparison.
-# within_batch_dist_r is floored at 0 before the cube root: a negative value
-# means the correction actively inverted relative sample structure, which
-# should read as "no credit", not a well-defined negative geometric-mean
-# term (R's `^` doesn't return a real cube root for a negative base with a
-# fractional exponent). Returns NA if any input is NA.
+# Geometric mean of three [0,1] "goodness" terms: 1 - ltqc_permanova_r2
+# (batch, on held-out ltQC), 1 - sample_remaining_drift_r (drift, on Sample)
+# and within_batch_dist_r (preserved structure). Geometric, not a weighted sum,
+# so one weak axis can't be bought back by the others (e.g. removing biology to
+# remove batch). The inputs are full-feature-space and already bounded, so no
+# min-max scaling across whichever methods are compared. within_batch_dist_r is
+# floored at 0: negative means inverted structure (no credit), and R's `^`
+# gives NaN for a negative base with exponent 1/3. NA if any input is NA.
 composite_correction_score <- function(ltqc_permanova_r2, sample_remaining_drift_r, within_batch_dist_r) {
   if (any(is.na(c(ltqc_permanova_r2, sample_remaining_drift_r, within_batch_dist_r)))) return(NA_real_)
   batch_term  <- 1 - ltqc_permanova_r2
@@ -943,15 +734,16 @@ composite_correction_score <- function(ltqc_permanova_r2, sample_remaining_drift
   round((batch_term * drift_term * struct_term)^(1 / 3), 3)
 }
 
+# Write per-feature QC metrics and a one-row summary for one recipe to
+# interdir, for compare_corrections(). Columns: see README, Method comparison.
+# *_median_correlation (eval_qc_correlation()) means little alone: QC/ltQC
+# correlation close to Sample's is a red flag even if it looks high.
 save_correction_summary <- function(se, method, interdir, obs_mask = NULL, raw_ref = NULL,
                                      n_floored = NA_integer_, n_reverted = 0L,
                                      ltqc_used_in_selection = FALSE) {
   rd <- as.data.frame(rowData(se))
 
-  # method may contain colons (a "drift:basis:batch" spec) -- fine as a data
-  # value (method column below, printed labels), but not as part of a
-  # filename, so filenames use the sanitized form while the column/label
-  # keeps the original, more readable spec string.
+  # Filenames can't hold the spec's colons; the method column keeps them.
   method_id <- sanitize_method_id(method)
   write.csv(rd, file.path(interdir, paste0("qc_metrics_", method_id, ".csv")), row.names = TRUE)
 
@@ -974,12 +766,9 @@ save_correction_summary <- function(se, method, interdir, obs_mask = NULL, raw_r
     method                = method,
     n_features            = nrow(se),
     n_values_floored      = n_floored,
-    # Features ComBat produced non-finite output for and reverted to their
-    # pre-ComBat value instead of flooring (see revert_nonfinite_combat() in
-    # R/correction_methods.R) -- kept separate from n_values_floored because
-    # it's a different outcome: a reverted feature has NO batch correction
-    # applied at all, not a floored-but-still-corrected value. Always 0 for
-    # every batch_method other than combat.
+    # Features ComBat left non-finite, reverted to pre-ComBat values
+    # (revert_nonfinite_combat()): uncorrected, unlike floored values.
+    # Always 0 for other batch methods.
     n_values_reverted     = n_reverted,
     ltqc_used_in_selection = ltqc_used_in_selection,
     ltqc_median_RSD_r     = round(eval_ltqc(se,             mask = obs_mask), 4),
@@ -1001,9 +790,6 @@ save_correction_summary <- function(se, method, interdir, obs_mask = NULL, raw_r
   summary_row$qc_permanova_p  <- qc_homo$permanova_p
   summary_row$qc_permdisp_p   <- qc_homo$permdisp_p
 
-  # ltQC is never used to fit any correction method, so this is an unbiased
-  # (if underpowered, at typical ltQC counts) check — see eval_qc_homogeneity's
-  # documentation for why this differs from the qc_permanova_* check above.
   ltqc_homo <- eval_qc_homogeneity(se, group = "ltQC")
   summary_row$ltqc_permanova_r2 <- ltqc_homo$permanova_r2
   summary_row$ltqc_permanova_p  <- ltqc_homo$permanova_p
@@ -1038,14 +824,12 @@ assess_quality_observed <- function(se, mask = NULL) {
   se
 }
 
-# Add per-batch QC RSD columns to rowData.
-# Computes robust RSD (MAD / median) of QC samples within each batch and
-# appends columns named RSD_r_B{batch} to rowData(se). With dratio = TRUE
-# (QC_REFERENCE = ltQC) also D_ratio_r_B{batch}: MAD(QC) / MAD(Sample) within
-# the batch, so the sQC pool is only compared with the samples it was made from.
-# Only values present before imputation count (`mask`); a feature gets NA in a
-# batch unless >= 2 and >= min_det_frac of the batch's QC (and, for the
-# D-ratio, Sample) values are present -- the same rule as the ltQC metrics.
+# Per-batch robust QC RSD (MAD / median) as rowData columns RSD_r_<batch>
+# (non-alphanumerics in the batch name become _). With dratio = TRUE
+# (QC_REFERENCE = ltQC) also D_ratio_r_<batch> = MAD(QC) / MAD(Sample) within
+# the batch, so an sQC pool is only compared with the samples it was made from.
+# Only values present before imputation count (`mask`); NA unless >= 2 and
+# >= min_det_frac of the batch's QC (and Sample) values are present.
 add_batch_qc_metrics <- function(se, dratio = FALSE, mask = NULL, min_det_frac = 0.5) {
   batches <- sort(unique(colData(se)$Batch))
   mat     <- assay(se, 1)
@@ -1086,14 +870,9 @@ compare_corrections <- function(interdir, output_dir) {
   }
   tbl <- do.call(rbind, lapply(files, read.csv))
 
-  # Sort: uncorrected always first, then remaining ranked by metric. Prefer
-  # composite_score (higher = better; see composite_correction_score()'s
-  # documentation for why it's the better single-number ranking criterion
-  # over any one proxy metric) -- fall back to the old RSD-based ranking
-  # only if composite_score is entirely unavailable for every corrected
-  # method (e.g. vegan not installed, or too few ltQC/batches for PERMANOVA
-  # everywhere). order()'s default na.last = TRUE already puts methods with
-  # an unavailable composite_score at the end, not first.
+  # Uncorrected first, then by composite_score (higher = better). Fall back to
+  # RSD only when no corrected method has one (e.g. no vegan, or too few
+  # ltQC/batches for PERMANOVA). order() puts NA scores last.
   uncorr <- tbl[tbl$method == "uncorrected", , drop = FALSE]
   rest   <- tbl[tbl$method != "uncorrected", , drop = FALSE]
 

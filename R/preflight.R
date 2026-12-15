@@ -1,19 +1,11 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# Preflight validation
-#
-# Validates configuration and inputs before the slow MSDIAL conversion/import
-# steps. All problems are collected and reported together, so a typo'd env
-# var fails in seconds with a clear message instead of after minutes of
-# processing.
+# Preflight validation: checks configuration and inputs before the slow
+# conversion and import, and reports all problems together, so a typo fails
+# in seconds rather than after minutes. Method spec checks: R/method_spec.R.
 # ─────────────────────────────────────────────────────────────────────────────
 
-# Correction-method vocabulary (VALID_DRIFT_METHODS/VALID_BASES/
-# VALID_BATCH_METHODS/ATOMIC_BATCH_METHODS) and "drift:basis:batch" spec
-# parsing/legality checks live in R/method_spec.R, sourced before this file.
-
-# Appends a range-check error for `value` to `problems` if invalid.
-# NA is reported as an error unless allow_na = TRUE (used for parameters
-# that are NA when the corresponding feature is disabled).
+# Appends a range-check error for `value` to `problems` if invalid. NA is an
+# error unless allow_na (for parameters that are NA when disabled).
 check_numeric <- function(problems, name, value, min = NULL, max = NULL, allow_na = FALSE) {
   if (is.na(value)) {
     if (!allow_na) problems <- c(problems, paste0(name, " is not a valid number"))
@@ -26,10 +18,8 @@ check_numeric <- function(problems, name, value, min = NULL, max = NULL, allow_n
   problems
 }
 
-# Vector version for comma-separated parameter lists (e.g. AUTO_LOESS_SPANS):
-# each element is range-checked individually via check_numeric(); an empty
-# or all-NA vector (e.g. from a malformed/empty env var) is its own error,
-# since check_numeric() alone can't tell "no candidates" from "one bad one".
+# check_numeric() for each element of a comma-separated list. An empty or
+# all-NA list (e.g. a malformed env var) is its own error.
 check_numeric_list <- function(problems, name, values, min = NULL, max = NULL) {
   if (length(values) == 0 || all(is.na(values))) {
     problems <- c(problems, paste0(name, " must be a non-empty comma-separated list of numbers"))
@@ -39,10 +29,8 @@ check_numeric_list <- function(problems, name, values, min = NULL, max = NULL) {
   problems
 }
 
-# Like check_numeric_list(), but an empty vector is valid -- used for optional
-# per-feature CV-search grids (LOESS_QC_CV_SPANS, HUBER_QC_CV_KS) where
-# leaving the value unset keeps the existing fixed-span/k behaviour unchanged
-# rather than being an error.
+# Like check_numeric_list(), but empty is valid (= off), for the optional
+# per-feature CV grids.
 check_numeric_list_optional <- function(problems, name, values, min = NULL, max = NULL) {
   if (length(values) == 0) return(problems)
   if (all(is.na(values))) {
@@ -53,10 +41,8 @@ check_numeric_list_optional <- function(problems, name, values, min = NULL, max 
   problems
 }
 
-# Appends an error to `problems` if `value` (a raw config/env-var string) is
-# not "auto", "true", or "false" (case-insensitive) -- the three valid states
-# for COMBAT_MEAN_ONLY / COMBAT_PAR_PRIOR (see combat_correct() in
-# R/correction_methods.R).
+# Appends an error unless the raw string `value` is auto, true or false (any
+# case), as COMBAT_MEAN_ONLY / COMBAT_PAR_PRIOR need (see combat_correct()).
 check_tri_logical <- function(problems, name, value) {
   if (!tolower(value) %in% c("auto", "true", "false"))
     problems <- c(problems, paste0(name, " must be 'auto', 'TRUE', or 'FALSE', got: '", value, "'"))
@@ -71,10 +57,8 @@ check_one_of <- function(problems, name, value, choices) {
   problems
 }
 
-# Like check_numeric_list(), but each element may also be NA, representing
-# "auto" rather than an invalid value -- used for WAVEICA_K, where NA is
-# parse_waveica_k_list()'s own sentinel for "2 x n_batches" (notame-workflow.r),
-# not a parsing failure.
+# Like check_numeric_list(), but NA elements are valid: NA is how
+# parse_waveica_k_list() (notame-workflow.r) encodes "auto".
 check_waveica_k_list <- function(problems, name, values, min = NULL) {
   if (length(values) == 0) {
     problems <- c(problems, paste0(name, " must be a non-empty comma-separated list (numbers and/or 'auto')"))
@@ -93,7 +77,6 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
                                   project_folder, column, polarity,
                                   correction_methods, normalization,
                                   qc_detection_limit, sample_detection_limit,
-                                  low_int_filter_frac, low_int_percentile,
                                   min_qc_sample_detection, min_sample_detection, min_batch_detection,
                                   min_batch_detection_frac, min_batch_pass_frac,
                                   batch_missing_mad_k = 5, max_batch_removed_frac = 1,
@@ -105,13 +88,11 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
                                   drift_min_ltqc_validate, drift_min_qc_coverage,
                                   auto_loess_spans, auto_huber_ks, auto_spline_spars,
                                   auto_sample_loess_spans, auto_sample_huber_ks, auto_sample_spline_spars,
-                                  auto_min_qc_per_batch, auto_min_ltqc_validate, auto_min_cv_obs,
-                                  auto_min_improvement,
-                                  huber_qc_k, huber_sample_k, sva_n_sv,
+                                  auto_min_cv_obs, auto_min_improvement,
+                                  huber_qc_k, huber_sample_k,
                                   spline_qc_spar, spline_sample_spar,
                                   loess_qc_cv_spans, huber_qc_cv_ks, spline_qc_cv_spars,
-                                  waveica_alpha, waveica_cutoff, waveica_k,
-                                  waveica_v1_k, waveica_v1_t, waveica_v1_t2, waveica_v1_alpha,
+                                  waveica_k, waveica_t, waveica_alpha,
                                   combat_mean_only, combat_par_prior,
                                   blank_ratio, low_int_filter, qc_rsd_filter,
                                   save_pre_correction_plots,
@@ -190,10 +171,8 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
   if (!polarity %in% c("POS", "NEG"))
     problems <- c(problems, paste0("POLARITY must be 'POS' or 'NEG', got: '", polarity, "'"))
 
-  # Correction methods: each CORRECTION_METHODS entry is a "drift:basis:batch"
-  # spec (see R/method_spec.R) -- parse and legality-check every one so a
-  # typo'd or illegal spec is reported here, alongside everything else,
-  # rather than failing mid-run in the dispatch loop.
+  # Correction methods: check every spec here, so a bad one fails up front
+  # rather than mid-run.
   for (spec in correction_methods) {
     parsed <- parse_correction_method_spec(spec)
     if (!is.list(parsed)) {
@@ -207,11 +186,9 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
   if (!normalization %in% c("none", "pqn"))
     problems <- c(problems, paste0("NORMALIZATION must be 'none' or 'pqn', got: '", normalization, "'"))
 
-  # Numeric parameters: required fractions (0-1)
+  # Numeric parameters
   problems <- check_numeric(problems, "QC_DETECTION_LIMIT",      qc_detection_limit,      min = 0, max = 1)
   problems <- check_numeric(problems, "SAMPLE_DETECTION_LIMIT",  sample_detection_limit,  min = 0, max = 1)
-  problems <- check_numeric(problems, "LOW_INT_FILTER_FRAC",     low_int_filter_frac,     min = 0, max = 1)
-  problems <- check_numeric(problems, "LOW_INT_PERCENTILE",      low_int_percentile,      min = 0, max = 1)
   problems <- check_numeric(problems, "MIN_QC_SAMPLE_DETECTION", min_qc_sample_detection, min = 0, max = 1)
   problems <- check_numeric(problems, "MIN_SAMPLE_DETECTION",    min_sample_detection,    min = 0, max = 1)
   problems <- check_numeric(problems, "QC_MIN_INJECTION_RATIO",      qc_min_injection_ratio,      min = 0, max = 1)
@@ -224,8 +201,6 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
   problems <- check_numeric(problems, "LOESS_SAMPLE_SPAN",       loess_sample_span,       min = 0, max = 1)
   problems <- check_numeric(problems, "SPLINE_QC_SPAR",          spline_qc_spar,          min = 0)
   problems <- check_numeric(problems, "SPLINE_SAMPLE_SPAR",      spline_sample_spar,      min = 0)
-
-  # Numeric parameters: required integers
   problems <- check_numeric(problems, "MIN_BATCH_DETECTION",    min_batch_detection,    min = 0)
   problems <- check_numeric(problems, "MIN_BATCH_DETECTION_FRAC", min_batch_detection_frac, min = 0, max = 1)
   problems <- check_numeric(problems, "MIN_BATCH_PASS_FRAC",    min_batch_pass_frac,    min = 0, max = 1)
@@ -245,26 +220,21 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
   problems <- check_numeric_list(problems, "AUTO_SAMPLE_LOESS_SPANS", auto_sample_loess_spans, min = 0, max = 1)
   problems <- check_numeric_list(problems, "AUTO_SAMPLE_HUBER_KS",    auto_sample_huber_ks,    min = 0)
   problems <- check_numeric_list(problems, "AUTO_SAMPLE_SPLINE_SPARS", auto_sample_spline_spars, min = 0)
-  problems <- check_numeric(problems, "AUTO_MIN_QC_PER_BATCH",  auto_min_qc_per_batch,  min = 1)
-  problems <- check_numeric(problems, "AUTO_MIN_LTQC_VALIDATE", auto_min_ltqc_validate, min = 2)
   problems <- check_numeric(problems, "AUTO_MIN_CV_OBS",        auto_min_cv_obs,        min = 4)
   problems <- check_numeric(problems, "AUTO_MIN_IMPROVEMENT",   auto_min_improvement,   min = 0, max = 1)
   problems <- check_numeric(problems, "HUBER_QC_K",     huber_qc_k,     min = 0)
   problems <- check_numeric(problems, "HUBER_SAMPLE_K", huber_sample_k, min = 0)
-  problems <- check_numeric(problems, "SVA_N_SV", sva_n_sv, min = 0, allow_na = TRUE)
   problems <- check_numeric_list_optional(problems, "LOESS_QC_CV_SPANS", loess_qc_cv_spans, min = 0, max = 1)
   problems <- check_numeric_list_optional(problems, "HUBER_QC_CV_KS",    huber_qc_cv_ks,    min = 0)
   problems <- check_numeric_list_optional(problems, "SPLINE_QC_CV_SPARS", spline_qc_cv_spars, min = 0)
-  problems <- check_numeric_list(problems, "WAVEICA_ALPHA",  waveica_alpha,  min = 0, max = 1)
-  problems <- check_numeric_list(problems, "WAVEICA_CUTOFF", waveica_cutoff, min = 0, max = 1)
-  problems <- check_waveica_k_list(problems, "WAVEICA_K", waveica_k, min = 1)
-  problems <- check_waveica_k_list(problems, "WAVEICA_V1_K",     waveica_v1_k,     min = 1)
-  problems <- check_numeric_list(problems, "WAVEICA_V1_T",       waveica_v1_t,     min = 0, max = 1)
-  problems <- check_numeric(problems, "WAVEICA_V1_T2",           waveica_v1_t2,    min = 0, max = 1)
-  problems <- check_numeric_list(problems, "WAVEICA_V1_ALPHA",   waveica_v1_alpha, min = 0, max = 1)
+  problems <- check_waveica_k_list(problems, "WAVEICA_K",   waveica_k,     min = 1)
+  problems <- check_numeric_list(problems, "WAVEICA_T",     waveica_t,     min = 0, max = 1)
+  problems <- check_numeric_list(problems, "WAVEICA_ALPHA", waveica_alpha, min = 0, max = 1)
 
   # combat and limma run through HarmonizR (see harmonize_batches()).
   batch_used <- vapply(strsplit(correction_methods, ":"), function(x) x[length(x)], "")
+  if (any(startsWith(correction_methods, "tiger:")) && !requireNamespace("TIGERr", quietly = TRUE))
+    problems <- c(problems, "drift=tiger needs the TIGERr package (CRAN), which is not installed")
   if (any(batch_used %in% c("combat", "limma")) && !requireNamespace("HarmonizR", quietly = TRUE))
     problems <- c(problems, "batch=combat/limma need the HarmonizR package (Bioconductor), which is not installed")
 

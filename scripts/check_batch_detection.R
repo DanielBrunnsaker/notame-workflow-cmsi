@@ -3,7 +3,7 @@
 # Per batch: how much data is missing, and is a batch's low peak detection
 # real signal loss or peak picking missing peaks that XCMS gap-filling then
 # recovers? Shows the pipeline's batch missingness rule (BATCH_MISSING_MAD_K,
-# 2.5 MADs) on these files, and compares the intensities of gap-filled and
+# 5 MADs) on these files, and compares the intensities of gap-filled and
 # detected values with each feature's typical detected intensity across the
 # study. Needs openxlsx (and uses data.table to read the csv files faster if
 # it is installed). The pipeline applies more filters first (blanks, injection
@@ -18,12 +18,12 @@ DETECTED_TABLE <- file.path(DATA_DIR, "feature_table_detected.csv")
 SAMPLE_SHEET   <- file.path(DATA_DIR, "sample_sheet_downstream.xlsx")
 COLUMN         <- "HILIC"
 POLARITY       <- "POS"
-MIN_INTENSITY  <- 10000  # like LOW_INT_FILTER: features with p80 intensity below this are left out (0 = off)
-MAD_K          <- 2.5    # like BATCH_MISSING_MAD_K
+MIN_INTENSITY  <- 10000  # like LOW_INT_FILTER: features with a median sQC intensity below this are left out (0 = off)
+MAD_K          <- 5      # like BATCH_MISSING_MAD_K (default 5)
 OUT_CSV        <- file.path(DATA_DIR, "batch_detection_check.csv")
 
 check_batch_detection <- function(feature_table, detected_table, sample_sheet, column, polarity,
-                                  min_intensity = 10000, mad_k = 2.5) {
+                                  min_intensity = 10000, mad_k = 5) {
   read_table <- function(path) {
     message("Reading ", path)
     if (requireNamespace("data.table", quietly = TRUE))
@@ -59,9 +59,10 @@ check_batch_detection <- function(feature_table, detected_table, sample_sheet, c
   D <- matrix(as.logical(trimws(D)) %in% TRUE, nrow(D), dimnames = list(feats, labels))
 
   if (min_intensity > 0) {
-    p80 <- apply(X, 1, quantile, 0.8, na.rm = TRUE, names = FALSE)
-    ok  <- !is.na(p80) & p80 >= min_intensity
-    message(sum(ok), " of ", length(ok), " features have p80 intensity >= ", min_intensity)
+    is_sqc <- sheet$sample_type[match(labels, sheet$sample_label)] %in% c("QC", "sQC")
+    qc_med <- apply(X[, is_sqc, drop = FALSE], 1, median, na.rm = TRUE)
+    ok     <- !is.na(qc_med) & qc_med >= min_intensity
+    message(sum(ok), " of ", length(ok), " features have a median sQC intensity >= ", min_intensity)
     X <- X[ok, , drop = FALSE]; D <- D[ok, , drop = FALSE]
   }
 

@@ -1,45 +1,16 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# xcms_to_notame()
+# xcms_to_notame(): converts an XCMS feature table + sample sheet to the
+# notame Excel format. Returns the shared converter result (R/notame_format.R).
 #
-# Converts an XCMS-based feature table + sample sheet to the Excel format
-# expected by notame::import_from_excel() — an alternative to
-# msdial_to_notame() for pipelines that already produce structured sample
-# metadata instead of embedding it in filenames.
-#
-# Inputs:
-#   feature_table_csv — CSV with columns: feature, mzmed, mzmin, mzmax, rtmed,
-#                        rtmin, rtmax, npeaks, <per-type detection counts>,
-#                        ms_level, then one abundance column per sample,
-#                        HEADED BY sample_label (the join key into the sheet).
-#                        rtmed/rtmin/rtmax are assumed to be in SECONDS (XCMS's
-#                        own convention) and are converted to minutes to match
-#                        notame's Average_Rt_min.
-#   sample_sheet_xlsx  — XLSX with (at least): batch_plate, column, polarity,
-#                        sample_label, sample_type, injection_order, filename,
-#                        include. sample_label must be unique across the
-#                        samples being processed (it's the join key into the
-#                        feature table) — e.g. include the batch in it if the
-#                        same plate-relative label (like "sQC01") recurs
-#                        across batches. A duplicate errors out rather than
-#                        being silently (and ambiguously) resolved.
-#
-# Derived metadata (mirrors msdial_to_notame(), see that file for the
-# filename-parsing equivalent used on the MSDIAL side):
-#   Batch           <- sample sheet's `batch_plate` column, used as-is (not
-#                      `batch` — a nominal batch can span multiple plates,
-#                      and correction should key off that finer grouping)
-#   Injection_order <- the sheet's injection_order as-is when it is unique
-#                      (study-wide); otherwise rank of (batch_plate in natural
-#                      order, injection_order) -- see sheet_run_order()
-#   QC              <- sample_type mapped via DEFAULT_XCMS_SAMPLE_TYPE_MAP,
-#                      falling back to "Sample" for anything unrecognized
-#   Original_name   <- sample sheet's `sample_label` column, used as-is
-#   <mode>_Datafile <- sample sheet's `filename` column
-#
-# Optional detected_table_csv (IN_DETECTED_TABLE): which values were detected
-# as peaks (the rest are gap-filled or missing); see read_detected_table().
-# Optional sample_qc_csv (IN_SAMPLE_QC): excludes unreliable injections by
-# rule; see sample_qc_rule() below.
+# feature_table_csv: feature, mzmed, mzmin, mzmax, rtmed, rtmin, rtmax, npeaks,
+#   per-type detection counts, ms_level, then one abundance column per sample,
+#   headed by its sample_label. RTs are in seconds (the XCMS convention).
+# sample_sheet_xlsx: needs batch_plate, column, polarity, sample_label,
+#   sample_type, injection_order, filename, include. sample_label is the join
+#   key into the feature table, so it must be unique among the samples used
+#   (add the batch to it if a label like "sQC01" recurs per batch).
+# Batch is batch_plate, not batch: a batch can span several plates, and
+# correction should use the finer grouping.
 # ─────────────────────────────────────────────────────────────────────────────
 
 DEFAULT_XCMS_SAMPLE_TYPE_MAP <- c(
@@ -60,12 +31,12 @@ xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
   type_map <- if (is.null(sample_type_map)) DEFAULT_XCMS_SAMPLE_TYPE_MAP else sample_type_map
 
   sheet <- read.xlsx(sample_sheet_xlsx, sheet = 1)
-  ft    <- read.csv(feature_table_csv, check.names = FALSE, stringsAsFactors = FALSE)
+  # `feature` read as text, so names like "0001" keep their leading zeros
+  ft    <- read.csv(feature_table_csv, check.names = FALSE, stringsAsFactors = FALSE,
+                    colClasses = c(feature = "character"))
 
-  # XCMS reports retention time in seconds; notame's Average_Rt_min (like
-  # MSDIAL's own "Average Rt(min)") expects minutes, and import_from_excel()
-  # rejects out-of-range values otherwise. Converted once here so every
-  # downstream use (Feature_ID, Average_Rt_min, retained annotations) agrees.
+  # Seconds to minutes: import_from_excel() rejects out-of-range
+  # Average_Rt_min. Done once here so Feature_ID and Average_Rt_min agree.
   ft$rtmed <- ft$rtmed / 60
   if ("rtmin" %in% colnames(ft)) ft$rtmin <- ft$rtmin / 60
   if ("rtmax" %in% colnames(ft)) ft$rtmax <- ft$rtmax / 60
@@ -76,8 +47,7 @@ xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
   if (length(missing_cols) > 0)
     stop("sample_sheet is missing required column(s): ", paste(missing_cols, collapse = ", "))
 
-  # Filter to included rows matching the requested COLUMN/POLARITY
-  keep <- as.logical(sheet$include) &
+  keep <-as.logical(sheet$include) &
     toupper(trimws(sheet$column))   == toupper(column) &
     toupper(trimws(sheet$polarity)) == toupper(polarity)
   keep[is.na(keep)] <- FALSE
@@ -89,10 +59,9 @@ xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
   }
   sheet <- sheet[keep, , drop = FALSE]
 
-  # Exclusions after peak picking. A row can be excluded by the sheet's own
-  # exclude_for_downstream column, or by the IN_SAMPLE_QC rule (see
-  # sample_qc_rule()). Every excluded row is logged with its reason and
-  # returned in `excluded` (written to intermediates/excluded_samples.csv).
+  # Exclusions after peak picking: the sheet's exclude_for_downstream column,
+  # or the IN_SAMPLE_QC rule (sample_qc_rule()). Returned with reasons in
+  # `excluded` (written to intermediates/excluded_samples.csv).
   mapped_type <- function(x) ifelse(x %in% names(type_map), type_map[x], "Sample")
   reason <- rep(NA_character_, nrow(sheet))
   if ("exclude_for_downstream" %in% colnames(sheet)) {
@@ -111,8 +80,7 @@ xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
     rule <- sample_qc_rule(sample_qc_csv, sheet$sample_label, mapped_type(sheet$sample_type), sample_qc_thresholds)
     reason[is.na(reason)] <- rule[is.na(reason)]
   }
-  # type: the pipeline's sample type (Sample / QC / ltQC / Blank / ...), so
-  # the batch rules can count excluded injections per batch.
+  # Same columns as no_exclusions() (R/notame_format.R).
   excluded <- data.frame(sample_label = sheet$sample_label, sample_type = sheet$sample_type,
                          type = mapped_type(sheet$sample_type),
                          batch_plate = sheet$batch_plate, reason = reason,
@@ -129,13 +97,8 @@ xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
             " included row(s) flagged needs_review == TRUE: ",
             paste(sheet$sample_label[which(needs_review)], collapse = ", "), call. = FALSE)
 
-  # Identify sample columns in the feature table by matching sample_label —
-  # unlike MSDIAL there's no fixed filename convention to pattern-match, so
-  # the sheet's sample_label is the join key. It must be unique among the
-  # samples being processed: a duplicate can't be disambiguated by name
-  # alone (e.g. which batch's "PlateX-sQC01" column is it?), and matching
-  # by name would otherwise silently keep only the first occurrence and
-  # drop the rest — exactly the kind of silent data loss this checks for.
+  # A duplicate sample_label can't be matched to a column by name: match()
+  # would silently keep only the first one and drop the rest.
   dup_labels <- unique(sheet$sample_label[duplicated(sheet$sample_label)])
   if (length(dup_labels) > 0)
     stop("sample_sheet has duplicate sample_label value(s) after filtering to COLUMN=", column,
@@ -188,15 +151,13 @@ xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
     notame_meta_row(paste0(mode_name, "_Datafile"), sheet$filename)
   )
 
-  # Per-feature metadata
   feature_id_col <- as.character(ft$feature)
   alignment_ids  <- suppressWarnings(as.integer(gsub("\\D", "", feature_id_col)))
   feature_ids    <- gsub("\\.", "_",
     sprintf("%s_%s_%.4f_%.4f", mode_name, feature_id_col, ft$mzmed, ft$rtmed))
 
-  # Fill_pct: XCMS's npeaks (features actually detected) is directly
-  # analogous to MSDIAL's "Fill %" numerator — no equivalent to
-  # Adduct_type/Metabolite_name since this pipeline doesn't annotate.
+  # Fill_pct from npeaks (peaks grouped into the feature), the XCMS analogue
+  # of MSDIAL's "Fill %".
   n_samples_total <- length(sample_cols)
   fill_pct <- if ("npeaks" %in% colnames(ft)) round(ft$npeaks / n_samples_total * 100, 1) else NA_real_
 
@@ -215,8 +176,8 @@ xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
     as.character(ft$rtmed),
     column,
     tolower(polarity),
-    NA_character_,   # Adduct_type — not produced by this pipeline
-    NA_character_,   # Metabolite_name — not produced by this pipeline
+    NA_character_,   # Adduct_type
+    NA_character_,   # Metabolite_name
     as.character(fill_pct),
     NA_character_,   # Flag
     as.matrix(abund_mat)
@@ -225,15 +186,8 @@ xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
   write_notame_format(meta_block, feat_data_mat, col_ids, out_xlsx)
   message("(mode: ", mode_name, ", ", nrow(ft), " features, ", length(sample_cols), " samples)")
 
-  # Build annotations table (the feature table's own metadata columns, keyed
-  # by Feature_ID) in the same list(mode=, annotations=) shape
-  # msdial_to_notame() returns.
-  annot_cols <- intersect(
-    c("feature", "mzmed", "mzmin", "mzmax", "rtmed", "rtmin", "rtmax", "npeaks",
-      "Blank", "ltQC", "Sample", "sQC", "QC", "ms_level"),
-    colnames(ft)
-  )
-  annot_df <- cbind(Feature_ID = feature_ids, ft[, annot_cols, drop = FALSE])
+  # XCMS has no metabolite names, adducts or S/N, only Fill_pct.
+  annot_df <- standard_annotations(feature_ids, fill_pct = fill_pct)
 
   detected <- if (is.null(detected_table_csv)) NULL else
     read_detected_table(detected_table_csv, ft$feature, sample_cols, feature_ids, col_ids)
@@ -241,17 +195,12 @@ xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
   invisible(list(mode = mode_name, annotations = annot_df, detected = detected, excluded = excluded))
 }
 
-# IN_SAMPLE_QC rule: excludes injections the peak-picking QC report shows to
-# be unreliable. Needs columns sample_label and injection_ratio (peak count
-# relative to the batch reference); other columns (e.g. an RT-shift flag) are
-# ignored, since retention-time alignment corrects shifts. `type` is the
-# internal type of each label.
-#   QC/ltQC: injection_ratio < qc_min
-#   Sample:  injection_ratio < sample_min
-#   other types (blanks etc.): never
-# QC injections should be identical, so the bar is higher; for samples a low
-# peak count may be biology, so only a large drop excludes. A missing ratio
-# never excludes. Returns the reason per label, NA = kept.
+# IN_SAMPLE_QC rule. Needs sample_label and injection_ratio (peak count
+# relative to the batch reference). Other columns, such as an RT-shift flag,
+# are ignored: RT alignment corrects shifts. Excludes QC/ltQC below qc_min and
+# Samples below sample_min; never other types or a missing ratio. The QC bar
+# is higher because QC injections should be identical, while a low peak count
+# in a sample may be biology. Returns the reason per label, NA = kept.
 sample_qc_rule <- function(path, labels, type, th) {
   q <- read.csv(path, check.names = FALSE, stringsAsFactors = FALSE)
   miss <- setdiff(c("sample_label", "injection_ratio"), colnames(q))
@@ -275,12 +224,11 @@ sample_qc_rule <- function(path, labels, type, th) {
   r
 }
 
-# Run order from the sample sheet. A study-wide injection_order (unique across
-# the samples being processed, e.g. from the mzML acquisition time) is the
-# ground truth and is used as-is: batches follow acquisition order, and gaps
-# (washes, blanks or excluded injections not in the data) keep their real
-# spacing in the drift fits. One that restarts per batch can't order the
-# batches, so they go in natural batch_plate order (global_run_order()).
+# Run order from the sample sheet. An injection_order that is unique across
+# all samples (e.g. from acquisition time) is used as-is, so gaps (washes,
+# excluded injections) keep their real spacing in the drift fits. One that
+# restarts per batch can't order the batches, so they go in natural
+# batch_plate order (global_run_order()).
 sheet_run_order <- function(batch, injection_order) {
   if (!anyDuplicated(injection_order)) {
     message("==> Run order: injection_order is unique across batches -- used as-is (acquisition order)")
@@ -291,16 +239,12 @@ sheet_run_order <- function(batch, injection_order) {
   global_run_order(batch, injection_order)
 }
 
-# Optional detection table (IN_DETECTED_TABLE): a `feature` column plus one
-# TRUE/FALSE column per sample, headed by sample_label (same layout as the
-# abundance part of the feature table). TRUE = detected as a peak; FALSE =
-# gap-filled (integrated afterwards) or missing. Empty/NA cells count as not
-# detected. Returned as a logical Feature_ID x Sample_ID matrix. Gap-filled
-# values are kept as measured values; the mask only decides what counts as
-# "detected" in the detection filters (see detected_matrix() in
-# R/qc_metrics.R).
+# IN_DETECTED_TABLE: a `feature` column plus one TRUE/FALSE column per sample,
+# headed by sample_label. TRUE = detected peak; FALSE or empty = gap-filled or
+# missing. Returns a logical Feature_ID x Sample_ID matrix. Gap-filled values
+# stay in the data; the mask only feeds the detection filters (detected_matrix()).
 read_detected_table <- function(path, features, sample_labels, feature_ids, sample_ids) {
-  fl <- read.csv(path, check.names = FALSE, stringsAsFactors = FALSE)
+  fl <- read.csv(path, check.names = FALSE, stringsAsFactors = FALSE, colClasses = c(feature = "character"))
   if (!"feature" %in% colnames(fl)) stop("IN_DETECTED_TABLE needs a `feature` column: ", path)
   fl_feat <- as.character(fl$feature)
   if (anyDuplicated(fl_feat))

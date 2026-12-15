@@ -4,24 +4,16 @@
 # serrfR() is adapted from the SERRF normalization package
 # (Fan et al., Analytical Chemistry 2019).
 # Original source: normalization.R (slfan2013 / github.com/slfan2013/SERRF)
-#
-# Requirements: ranger, parallel
 # ─────────────────────────────────────────────────────────────────────────────
 
-# Core SERRF algorithm.
-# Trains a random-forest model on QC samples using correlated features as
-# predictors, then applies the learned drift model to biological samples.
-#
-# Args:
-#   train       features × n_qc matrix  (QC samples only)
-#   target      features × n_samp matrix (biological samples)
-#   num         number of correlated features to use as RF predictors (default 10)
-#   batch.      factor of length (n_qc + n_samp) indicating batch membership
-#   time.       numeric vector of length (n_qc + n_samp) — global injection order
-#   sampleType. character vector: "qc" for train samples, "sample" for target
-#   cl          parallel cluster from parallel::makeCluster()
-#
-# Returns list(normed_train, normed_target) — corrected matrices, same dims as input.
+# Core SERRF algorithm: per batch, a random forest on the QC predicts each
+# feature's drift from its `num` most correlated features; the prediction is
+# divided out of QC and samples.
+#   train, target: features x samples matrices (QC; biological samples)
+#   batch., sampleType.: one value per column of cbind(train, target);
+#                        sampleType. is "qc" or "sample"
+#   cl: cluster from parallel::makeCluster()
+# Returns list(normed_train, normed_target), same dims as the inputs.
 serrfR <- function(train,
                    target,
                    num        = 10,
@@ -41,11 +33,9 @@ serrfR <- function(train,
       if (sum(ok_b) == 0) next
       mn     <- min(x_b[ok_b])
       sd_val <- 0.1 * (mn + 0.1)
-      # zeros → noise around min+1
       z_idx <- col_b[x_b == 0 & !is.na(x_b)]
       if (length(z_idx) > 0)
         all[j, z_idx] <- rnorm(length(z_idx), mean = mn + 1, sd = sd_val)
-      # NAs → noise around 0.5*min+1
       na_idx <- col_b[is.na(x_b)]
       if (length(na_idx) > 0)
         all[j, na_idx] <- rnorm(length(na_idx), mean = 0.5 * mn + 1, sd = sd_val)
@@ -53,9 +43,9 @@ serrfR <- function(train,
   }
 
   # ── Per-batch Spearman correlation matrices (for feature selection) ──────────
-  # Train: row-scale (features × samples → scale across samples per feature)
-  # Target: column-scale — matches actual original behaviour (is.null check is
-  #         always FALSE on a matrix, so else-branch always executes)
+  # Train is scaled per feature, target per sample. That is what the original
+  # does: its is.null() check is always FALSE on a matrix, so the per-sample
+  # else-branch always runs.
   corrs_train  <- list()
   corrs_target <- list()
   for (b in levels(batch.)) {
@@ -63,7 +53,7 @@ serrfR <- function(train,
     tg_cols <- target[, batch.[sampleType. == "sample"] %in% b, drop = FALSE]
 
     tr_scale <- t(apply(tr_cols, 1, scale))
-    tg_scale <- scale(tg_cols)          # column-scale: matches original else-branch
+    tg_scale <- scale(tg_cols)          # per sample, see above
 
     corrs_train[[b]]  <- cor(t(tr_scale), method = "spearman")
     corrs_target[[b]] <- cor(t(tg_scale), method = "spearman")
@@ -154,9 +144,8 @@ serrfR <- function(train,
         qc_mean_local      <- mean(e_current_batch[j, train_idx],    na.rm = TRUE)
         samp_mean_local    <- mean(e_current_batch[j, !train_idx],   na.rm = TRUE)
 
-        # Multiplicative correction (original lines 851, 854)
-        # QC uses global mean as reference (line 851); samples use global median (line 854). 
-        # Not sure why this is the case, but it aligns with the original implementation.
+        # Multiplicative correction (original lines 851, 854). As in the
+        # original, QC are scaled to the global mean, samples to the global median.
         norm[train_idx]  <- e_current_batch[j, train_idx] /
           ((pred_train + qc_mean_local) / qc_mean_global)
         norm[!train_idx] <- e_current_batch[j, !train_idx] /
@@ -221,18 +210,10 @@ serrfR <- function(train,
 }
 
 
-# SummarizedExperiment wrapper for SERRF.
-#
-# Adapts the notame SE format (QC/Sample/ltQC labels, per-batch Injection_order)
-# to SERRF's expected matrix format, runs correction, and reconstructs the SE.
-#
-# ltQC samples are corrected using a second serrfR call (held-out validation),
-# matching how the original SERRF code handles validation sample types.
-#
-# Args:
-#   data               SummarizedExperiment from notame pipeline (pre-imputation)
-#   num                number of correlated features to use as RF predictors
-#   n_cores            worker processes for the SERRF cluster (default: available_cores())
+# SERRF on a notame SummarizedExperiment (before imputation). ltQC are
+# corrected by a second serrfR() call with them as the target (held-out
+# validation), as the original SERRF code does for validation samples.
+# num: correlated features used as RF predictors.
 correct_serrf <- function(data, num = 10, n_cores = available_cores()) {
   suppressPackageStartupMessages({
     library(ranger)

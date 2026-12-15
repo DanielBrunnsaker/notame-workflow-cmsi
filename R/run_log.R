@@ -1,10 +1,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# Run log
-#
-# Tracks per-method outcomes (success/failed, timing, feature count) across
-# the correction-method loop in notame-workflow.r, since methods run inside
-# a tryCatch and a failure is otherwise only visible by scrolling console
-# output. Accumulated functionally: run_log <- log_method_result(run_log, ...).
+# Run log: outcome, time and feature count per correction method. Methods run
+# inside tryCatch, so without it a failure only shows in the console output.
+# Usage: run_log <- log_method_result(run_log, ...).
 # ─────────────────────────────────────────────────────────────────────────────
 
 new_run_log <- function() list()

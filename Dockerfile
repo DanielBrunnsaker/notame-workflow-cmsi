@@ -12,7 +12,6 @@ RUN apt-get update && apt-get install -y \
     libpng-dev \
     libtiff5-dev \
     libjpeg-dev \
-    libglpk-dev \
     poppler-utils \
     && rm -rf /var/lib/apt/lists/*
 
@@ -29,7 +28,7 @@ RUN RENV_VERSION=$(grep -A1 '"Package": "renv"' renv.lock | sed -n 's/.*"Version
  && Rscript -e "v <- '${RENV_VERSION}'; for (u in sprintf(c('https://cran.r-project.org/src/contrib/Archive/renv/renv_%s.tar.gz', 'https://cran.r-project.org/src/contrib/renv_%s.tar.gz'), v)) { ok <- tryCatch({ install.packages(u, repos = NULL, type = 'source'); TRUE }, error = function(e) FALSE, warning = function(w) FALSE); if (ok && packageVersion('renv') == v) break }; stopifnot(packageVersion('renv') == v)"
 # renv::restore() resolves a GitHub-sourced package's install-order dependencies by
 # fetching its DESCRIPTION live from GitHub, ignoring whatever this lockfile records
-# for it -- so WaveICA (v1)'s own (upstream, not ours) DESCRIPTION under-declaring
+# for it -- so WaveICA's own (upstream, not ours) DESCRIPTION under-declaring
 # pROC/plsdepot/etc. as Imports (its NAMESPACE imports them regardless) means restore()
 # can schedule WaveICA's install before theirs are present. Installing them explicitly
 # first guarantees they're already on the library path by the time WaveICA builds,
@@ -42,4 +41,5 @@ COPY . .
 #   docker build --build-arg GIT_COMMIT=$(git rev-parse --short HEAD) -t notame-workflow .
 ARG GIT_COMMIT=unknown
 ENV GIT_COMMIT=${GIT_COMMIT}
-ENTRYPOINT ["Rscript", "notame-workflow.r"]
+# The pipeline by default; "gui" as the command starts the setup app instead.
+ENTRYPOINT ["sh", "docker-entrypoint.sh"]

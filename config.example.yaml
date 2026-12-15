@@ -7,13 +7,19 @@
 # Any value here can still be overridden by an environment variable of the
 # same name for one-off tweaks — env vars always win over this file.
 
-# ── Required ──────────────────────────────────────────────────────────────
+# ── Input: set ONE of the two (README: Input) ──────────────────────────────
+# MSDIAL alignment export:
 IN_XLSX: /data/msdial_export.xlsx
-# XCMS input instead of IN_XLSX (IN_DETECTED_TABLE and IN_SAMPLE_QC are optional):
+
+# XCMS feature table + sample sheet (IN_DETECTED_TABLE and IN_SAMPLE_QC optional):
 # IN_FEATURE_TABLE: /data/features.csv
 # IN_SAMPLE_SHEET: /data/sample_sheet.xlsx
 # IN_DETECTED_TABLE: /data/feature_table_detected.csv
 # IN_SAMPLE_QC: /data/sample_qc.csv
+# QC_MIN_INJECTION_RATIO: 0.35       # with IN_SAMPLE_QC
+# SAMPLE_MIN_INJECTION_RATIO: 0.2    # with IN_SAMPLE_QC
+
+# ── Required ──────────────────────────────────────────────────────────────
 PROJECT_FOLDER: /processed
 COLUMN: RP
 POLARITY: POS
@@ -27,7 +33,7 @@ QC_REFERENCE: QC        # ltQC if the sQC pool is prepared per batch (see README
 NORMALIZATION: none
 SEED: 42                 # same seed + input + settings = same results
 
-# ── Sample-type classification override ─────────────────────────────────────
+# ── Sample-type classification override (MSDIAL input only) ────────────────
 # Optional. Overrides the built-in filename-keyword rules used to classify
 # each sample as QC / ltQC / Blank / Wash / Cond / SST / Sample. Rules are
 # tried top-to-bottom against the sample name (case-insensitive); the first

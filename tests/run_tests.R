@@ -8,9 +8,10 @@ suppressPackageStartupMessages({
   library(openxlsx)
 })
 for (f in c("R/config.R", "R/method_spec.R", "R/notame_format.R", "R/msdial_to_notame.R",
-            "R/qc_metrics.R", "R/drift_correction.R", "R/correction_methods.R", "R/xcms_to_notame.R"))
+            "R/qc_metrics.R", "R/drift_correction.R", "R/correction_methods.R", "R/xcms_to_notame.R",
+            "R/tiger.R", "R/settings.R"))
   source(f)
-source("tests/make_synthetic_msdial.R")
+source("tests/make_synthetic_input.R")
 
 n_fail <- 0L
 check <- function(desc, ok) {
@@ -33,6 +34,16 @@ check("natural batch order puts B2 before B10",
       identical(global_run_order(c("B10", "B2", "B1"), c(1, 1, 1)), c(3L, 2L, 1L)))
 check("batch acquisition date beats batch name",
       identical(global_run_order(c("B1", "B2"), c(1, 1), c("2026-02-01", "2026-01-01")), c(2L, 1L)))
+
+# ── LOW_INT_FILTER ──────────────────────────────────────────────────────────
+# f1: sQC median 150 (one gap ignored); f2: sQC median 60; f3: no measured sQC;
+# f4: strong in samples, weak in sQC. ltQC values don't count.
+mat <- rbind(c(100, 200, NA,  5,  5, 1e6),
+             c( 50,  60, 70,  5,  5, 1e6),
+             c( NA,  NA, NA, 1e6, 1e6, 1e6),
+             c( 20,  30, 40, 1e6, 1e6, 1e6))
+keep <- low_intensity_keep(make_se(mat, c("QC", "QC", "QC", "Sample", "Sample", "ltQC"), rep("B1", 6)), cutoff = 120)
+check("LOW_INT_FILTER judges the median measured sQC value only", identical(unname(keep), c(TRUE, FALSE, FALSE, FALSE)))
 
 # ── QC_RSD_FILTER ───────────────────────────────────────────────────────────
 type  <- c("QC", "QC", "QC", "Sample", "QC", "QC", "QC", "Sample", "Sample", "Sample")
@@ -150,16 +161,17 @@ check("auto: winner must beat flat by AUTO_MIN_IMPROVEMENT",
 cd <- data.frame(QC = c(rep("QC", 5), "ltQC", "ltQC", rep("Sample", 3), "ltQC", "ltQC", "Sample"),
                  Batch = c(rep("A", 10), rep("B", 3)),
                  Injection_order = c(1, 3, 5, 7, 11, 2, 9, 4, 6, 8, 1, 2, 3))
-pp <- c(p, list(combat_mean_only = "auto", combat_par_prior = "true", auto_min_qc_per_batch = 4,
-                auto_min_ltqc_validate = 2, qc_reference = "ltQC", waveica_alpha = 0.05,
-                waveica_cutoff = c(0.1, 0.2), waveica_k = NA,
-                waveica_v1_alpha = 0, waveica_v1_t = 0.05, waveica_v1_k = 20))
+pp <- c(p, list(combat_mean_only = "auto", combat_par_prior = "true", qc_reference = "ltQC",
+                waveica_alpha = 0, waveica_t = c(0.05, 0.1), waveica_k = 20))
 spec <- function(x) parse_correction_method_spec(x)
 check("ltQC flag: combat with auto params",  ltqc_used_in_selection(spec("none:none:combat"), pp, cd))
 check("ltQC flag: combat with fixed params", !ltqc_used_in_selection(spec("none:none:combat"),
                                                   modifyList(pp, list(combat_mean_only = "true")), cd))
 check("ltQC flag: loess:qc never uses ltQC", !ltqc_used_in_selection(spec("loess:qc:none"), pp, cd))
 check("ltQC flag: hybrid with a QC-poor batch", ltqc_used_in_selection(spec("loess:hybrid:none"), pp, cd))
+check("ltQC flag: drift=auto follows DRIFT_MIN_LTQC_VALIDATE like the fixed fits",
+      ltqc_used_in_selection(spec("auto:hybrid:none"), pp, cd) &&
+      !ltqc_used_in_selection(spec("auto:hybrid:none"), modifyList(pp, list(min_ltqc_validate = 3)), cd))
 check("ltQC flag: waveica search scores on QC_REFERENCE",
       ltqc_used_in_selection(spec("none:none:waveica"), pp, cd) &&
       !ltqc_used_in_selection(spec("none:none:waveica"), modifyList(pp, list(qc_reference = "QC")), cd))
@@ -203,6 +215,19 @@ check("cache key changes when the input file changes",
       !identical(key1, conversion_cache_key("msdial", tmp2, "RP", "POS", NULL)))
 check("cache key stable for the same input",
       identical(key1, conversion_cache_key("msdial", tmp, "RP", "POS", NULL)))
+
+# ── Both inputs give the same notame file ───────────────────────────────────
+# The same synthetic data as an XCMS feature table + sheet: everything but the
+# annotations XCMS doesn't have (Adduct_type, Metabolite_name) must match.
+xdir  <- tempfile(); xf <- make_synthetic_xcms(xdir); x_xlsx <- tempfile(fileext = ".xlsx")
+res_x <- suppressMessages(xcms_to_notame(xf[1], xf[2], x_xlsx, "RP", "POS", detected_table_csv = xf[3]))
+read_all <- function(f) { x <- read.xlsx(f, colNames = FALSE, skipEmptyCols = FALSE); x[, -match(c("Adduct_type", "Metabolite_name"), NOTAME_FEAT_HEADER)] }
+check("MSDIAL and XCMS input give the same notame file (apart from XCMS's missing annotations)",
+      identical(read_all(out_xlsx), read_all(x_xlsx)))
+check("both converters return the same shape",
+      identical(names(res), names(res_x)) && identical(colnames(res$annotations), colnames(res_x$annotations)) &&
+      identical(colnames(res$excluded), colnames(res_x$excluded)) && nrow(res$excluded) == 0 &&
+      is.null(res$detected) && is.matrix(res_x$detected))
 
 # ── XCMS detection mask ─────────────────────────────────────────────────────
 # Detection table columns in a different order than the feature table, and a sample
@@ -270,6 +295,59 @@ if (requireNamespace("HarmonizR", quietly = TRUE) && !is.na(parallel::detectCore
   check("HarmonizR: ComBat and limma remove the batch shift of a complete feature",
         diff(range(tapply(hc["f4", ], b, mean))) < 0.3 && diff(range(tapply(hl["f4", ], b, mean))) < 1e-8)
 } else cat("SKIP HarmonizR tests (package not installed or core count unavailable)\n")
+
+# ── drift=tiger ─────────────────────────────────────────────────────────────
+check("tiger needs basis=qc", length(check_method_spec_legality(parse_correction_method_spec("tiger:hybrid:none"))) == 1)
+if (requireNamespace("TIGERr", quietly = TRUE)) {
+  # Two batches, 8 sQC each; batch B reads 2x higher. Features share one
+  # injection-level factor so TIGER finds correlated predictors.
+  set.seed(3)
+  type  <- rep(rep(c("QC", "Sample", "Sample"), length.out = 24), 2)
+  batch <- rep(c("A", "B"), each = 24)
+  lvl   <- exp(rnorm(24 * 2, 0, 0.1)) * ifelse(batch == "B", 2, 1)
+  mat   <- outer(exp(rnorm(12, 8)), lvl) * exp(matrix(rnorm(12 * 48, 0, 0.02), 12))
+  se    <- make_se(mat, type, batch, c(1:24, 1:24))
+  b_ratio <- function(qc_reference) {
+    m <- assay(suppressMessages(tiger_correct(se, qc_reference, min_qc = 5, min_qc_coverage = 0)), 1)
+    median(m[, batch == "B"] / rowMeans(m[, batch == "A"]))
+  }
+  check("tiger: study-wide sQC (QC_REFERENCE=QC) removes the batch offset", abs(b_ratio("QC") - 1) < 0.1)
+  check("tiger: per-batch sQC (QC_REFERENCE=ltQC) keeps the batch level", abs(b_ratio("ltQC") - 2) < 0.2)
+}
+
+# ── batch=waveica ───────────────────────────────────────────────────────────
+if (requireNamespace("WaveICA", quietly = TRUE)) {
+  suppressWarnings(suppressPackageStartupMessages(library(WaveICA)))
+  # Two batches in one run order; batch B reads 3x higher.
+  set.seed(5)
+  type  <- rep(c("QC", "Sample", "Sample", "Sample"), 16)
+  batch <- rep(c("A", "B"), each = 32)
+  mat   <- exp(matrix(rnorm(40 * 64, 8, 1.5), 40)) * rep(ifelse(batch == "B", 3, 1), each = 40)
+  se    <- make_se(mat, type, batch, 1:64)
+  wica  <- function(t) {
+    capture.output(m <- suppressWarnings(run_waveica_once(se, alpha = 0, t = t, k = 20, wf = "haar"))$mat)
+    m
+  }
+  check("waveica: removing nothing (t = 0) returns the input (WaveICA alone doubles the level)",
+        isTRUE(all.equal(unname(wica(0)), unname(mat))))
+  out <- wica(0.05)
+  b_ratio <- median(apply(out, 1, function(x) median(x[batch == "B"]) / median(x[batch == "A"])))
+  check("waveica: output stays positive, keeps each feature's log2 mean, and at least halves the 3x batch offset",
+        all(out > 0) && isTRUE(all.equal(unname(rowMeans(log2(out))), rowMeans(log2(mat)))) &&
+        abs(log(b_ratio)) < log(3) / 2)
+} else cat("SKIP WaveICA tests (package not installed)\n")
+
+# ── GUI settings table (R/settings.R) ───────────────────────────────────────
+check("settings table covers exactly the known config keys",
+      setequal(SETTINGS$name, setdiff(KNOWN_CONFIG_KEYS, "sample_type_rules")))
+check("every setting has a default in notame-workflow.r",
+      all(SETTINGS$name %in% names(settings_defaults("notame-workflow.r"))))
+advised <- unlist(lapply(c("QC", "ltQC"), function(q) lapply(c(TRUE, FALSE), function(r) unlist(recipe_advice(q, r)))))
+check("every suggested recipe is valid",
+      all(vapply(advised, function(x) length(check_method_spec_legality(parse_correction_method_spec(x))) == 0, logical(1))))
+check("not randomised: combat gets a caution, ruv_s doesn't",
+      length(recipe_cautions("auto:hybrid:combat", randomised = FALSE)) > 0 &&
+      length(recipe_cautions("auto:hybrid:ruv_s", randomised = FALSE)) == 0)
 
 # ── IN_SAMPLE_QC rule ───────────────────────────────────────────────────────
 qcf <- tempfile(fileext = ".csv")

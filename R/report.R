@@ -1,12 +1,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# Run report
-#
-# Builds a single self-contained HTML file (output_dir/report.html) summarising
-# one pipeline run: run parameters, filter counts, batch quality, per-method
-# success/failure, the cross-method QC comparison, and the QC plots
-# themselves — so a run can be assessed without digging through per-method
-# folders. Inline CSS, PNGs embedded as base64 data URIs (jsonlite::base64_enc)
-# — no external assets, no new heavy dependencies (no rmarkdown/pandoc).
+# Run report: one self-contained HTML file (output_dir/report.html) per run,
+# so a run can be assessed without opening the per-method folders. Inline CSS
+# and base64 PNGs; no external assets and no rmarkdown/pandoc dependency.
 # ─────────────────────────────────────────────────────────────────────────────
 
 html_escape <- function(x) {
@@ -17,11 +12,9 @@ html_escape <- function(x) {
   x
 }
 
-# Renders a data.frame as an HTML table. `row_class` is an optional character
-# vector (same length as nrow(df)) of CSS classes applied per <tr> (empty
-# string = no class), used to highlight e.g. failed runs or the best-ranked
-# method. Columns are formatted individually (not coerced via as.character()
-# on a data.frame row, which mishandles factor columns).
+# Renders a data.frame as an HTML table. row_class: optional CSS class per row
+# ("" = none). Columns are formatted one by one, because as.character() on a
+# data.frame row mishandles factors.
 df_to_html_table <- function(df, row_class = NULL) {
   if (is.null(df) || nrow(df) == 0) return("<p class=\"muted\">(no data)</p>")
 
@@ -44,11 +37,9 @@ png_to_data_uri <- function(path) {
   paste0("data:image/png;base64,", jsonlite::base64_enc(raw))
 }
 
-# Rasterizes a single-page PDF to PNG via poppler-utils' pdftoppm (installed in
-# the Docker image) and returns a data URI. notameViz::save_QC_plots() writes
-# PDF by default — its png format writes width/height as literal pixels
-# (a handful of px), not inches, so plots are generated as PDF and rasterized
-# here instead of relying on its png output.
+# Rasterizes a one-page PDF to a PNG data URI with pdftoppm (poppler-utils, in
+# the Docker image). Plots are made as PDF because notameViz::save_QC_plots()'s
+# png format takes width/height as pixels, not inches.
 pdf_to_png_data_uri <- function(pdf_path) {
   tmp <- tempfile()
   on.exit(unlink(paste0(tmp, ".png")), add = TRUE)
@@ -127,12 +118,9 @@ REPORT_CSS <- "
   }
 "
 
-# Builds output_dir/report.html summarising one pipeline run. Call this
-# wrapped in tryCatch at the call site so a report failure never fails an
-# otherwise-successful run.
-#
-#   run_params_df — Parameter/Value data.frame (as written to run_parameters.txt)
-#   run_log_df    — combined data.frame returned by write_run_log(), or NULL
+# Call inside tryCatch, so a report failure never fails an otherwise good run.
+#   run_params_df: Parameter/Value data.frame (as in run_parameters.txt)
+#   run_log_df:    data.frame from write_run_log(), or NULL
 write_run_report <- function(interdir, output_dir, mode_label, in_xlsx,
                               run_params_df, run_log_df) {
   prefilter  <- read_csv_safe(file.path(interdir, "prefilter_log.csv"))

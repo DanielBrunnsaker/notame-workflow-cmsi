@@ -1,10 +1,38 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# Shared notame-format writer
-#
-# Both msdial_to_notame() and xcms_to_notame() must produce byte-for-byte the
-# same layout that notame::import_from_excel() expects: an 11-column feature
-# metadata header, a 6-row sample metadata block, then one row per feature.
-# Kept in one place so the two converters can't silently drift apart.
+# The input contract: everything input-specific ends here.
+#   MSDIAL alignment export    -> msdial_to_notame() (R/msdial_to_notame.R)
+#   XCMS feature table + sheet -> xcms_to_notame()   (R/xcms_to_notame.R)
+# Both write the same workbook (write_notame_format()) and return the same
+# list, so the rest of the pipeline never knows which input it got:
+#   mode        -- e.g. "RP_pos"
+#   annotations -- standard_annotations(): Feature_ID + ANNOTATION_COLS
+#   detected    -- logical Feature_ID x Sample_ID matrix (TRUE = detected
+#                  peak, FALSE = gap-filled or missing), or NULL when the
+#                  input doesn't say (then every value counts as detected)
+#   excluded    -- samples left out before import, with reasons (columns of
+#                  no_exclusions()); zero rows when none
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Annotation columns for the results' Feature_metadata sheet; NA where the
+# input has none.
+ANNOTATION_COLS <- c("Metabolite_name", "Adduct_type", "Fill_pct", "SN_average")
+
+standard_annotations <- function(feature_ids, metabolite_name = NA_character_, adduct_type = NA_character_,
+                                 fill_pct = NA_real_, sn_average = NA_real_) {
+  data.frame(Feature_ID = feature_ids, Metabolite_name = metabolite_name, Adduct_type = adduct_type,
+             Fill_pct = fill_pct, SN_average = sn_average, stringsAsFactors = FALSE)
+}
+
+# Empty exclusion table (intermediates/excluded_samples.csv). `type` is the
+# pipeline's sample type, so the batch rules can count exclusions per batch.
+no_exclusions <- function()
+  data.frame(sample_label = character(0), sample_type = character(0), type = character(0),
+             batch_plate = character(0), reason = character(0), stringsAsFactors = FALSE)
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Shared notame-format writer: the layout notame::import_from_excel() expects
+# (11 feature metadata columns, a 6-row sample metadata block, then one row
+# per feature). In one place so the two converters can't drift apart.
 # ─────────────────────────────────────────────────────────────────────────────
 
 NOTAME_FEAT_HEADER <- c("Feature_ID", "Split", "Alignment", "Average_Mz",
@@ -17,13 +45,9 @@ NOTAME_N_FEAT <- length(NOTAME_FEAT_HEADER)  # number of feature metadata column
 notame_meta_row <- function(label, values)
   c(rep(NA_character_, NOTAME_N_FEAT - 1), label, as.character(values))
 
-# Assembles and writes the final notame-format workbook.
-#   meta_block    — rbind of notame_meta_row() calls (sample metadata)
-#   feat_data_mat — matrix/data.frame: NOTAME_N_FEAT feature-metadata columns
-#                   (in NOTAME_FEAT_HEADER order) followed by the abundance
-#                   columns, one row per feature
-#   col_ids       — sample column ids, in the same order as feat_data_mat's
-#                   abundance columns and meta_block's sample values
+# meta_block: rbind of notame_meta_row() rows. feat_data_mat: one row per
+# feature, NOTAME_N_FEAT metadata columns (NOTAME_FEAT_HEADER order), then the
+# abundances. col_ids: sample ids, in the order of the abundance columns.
 write_notame_format <- function(meta_block, feat_data_mat, col_ids, out_xlsx) {
   feat_header <- c(NOTAME_FEAT_HEADER, col_ids)
   out_mat     <- rbind(meta_block, feat_header, feat_data_mat)
@@ -34,10 +58,8 @@ write_notame_format <- function(meta_block, feat_data_mat, col_ids, out_xlsx) {
   invisible(out_xlsx)
 }
 
-# Cache key for the conversion step (see notame-workflow.r): changes whenever
-# an input file's contents, the sample-type rules, COLUMN/POLARITY, or the
-# converter code change. Content hashes, not timestamps, so switching to a
-# different (possibly older) input file is always detected.
+# Cache key for the conversion step. Uses content hashes, not timestamps, so
+# switching to an older input file is still detected.
 conversion_cache_key <- function(input_mode, input_files, column, polarity, sample_type_rules,
                                  settings = NULL) {
   code_files <- c("R/notame_format.R", "R/msdial_to_notame.R", "R/xcms_to_notame.R")
@@ -52,9 +74,8 @@ conversion_cache_key <- function(input_mode, input_files, column, polarity, samp
   )
 }
 
-# Natural-order rank key for batch labels: "B2" sorts before "B10" (plain
-# character sorting would put "B10" first). Compares the text before the
-# first number, then that number, then the full label as a tie-break.
+# Natural-order rank for batch labels ("B2" before "B10"): the text before
+# the first number, then that number, then the full label as a tie-break.
 natural_batch_rank <- function(batch) {
   batch  <- as.character(batch)
   prefix <- sub("\\d.*$", "", batch)
@@ -64,12 +85,10 @@ natural_batch_rank <- function(batch) {
   match(batch, u_ord)
 }
 
-# Global run order across all batches, 1..n: batches in chronological order
-# (earliest acquisition date in each batch, when dates are known), ties and
-# undated input broken by natural batch order, then by injection order within
-# the batch. Drift correction is per batch, but some methods (WaveICA2.0,
-# plots) use this order across the whole run, so batches must not be
-# shuffled.
+# Global run order 1..n: batches by earliest acquisition date (when known),
+# then natural batch order, then injection order within the batch. Drift is
+# corrected per batch, but the plots use this order across the whole run, so
+# batches must not be shuffled.
 global_run_order <- function(batch, injection_order, batch_date = NULL) {
   batch <- as.character(batch)
   first_date <- if (is.null(batch_date)) rep(NA, length(batch)) else {

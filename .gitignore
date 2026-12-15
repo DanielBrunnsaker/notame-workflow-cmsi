@@ -38,3 +38,6 @@ Thumbs.db
 .claude/
 .positai
 .aider*
+
+# R's default plot file (any plot drawn without opening a device first)
+Rplots.pdf

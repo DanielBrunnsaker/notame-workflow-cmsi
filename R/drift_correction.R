@@ -1,22 +1,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# Within-batch drift correction.
-#
-# split_by_batch()               — per-batch SEs, each sorted by injection order
-# process_batch()                — notame::correct_drift() wrapper (notame_spline)
-# drift_correct_batch()          — generic per-feature fit/divide for one batch,
-#                                   trained on QC or on biological samples
-# hybrid_correct_batch()         — basis="hybrid": QC fit if QC support, else an
-#                                   ltQC-validated samples fit, else uncorrected
-# DRIFT_FAMILIES                 — loess / huber / spline settings for the above
-# qc_supports_batch()            — the QC-count + QC-coverage rule deciding
-#                                   whether a batch gets a QC-based fit
-# qc_allows_nonlinear()          — whether a batch has enough QC for a
-#                                   nonlinear (LOESS / spline) QC fit
-# gate_by_qc_count()             — basis="qc": applies that rule
-# resolve_drift_fn()             — (drift_method, basis) -> function(se_b, params)
-# qc_cv_correct_batch()          — QC fit with span/k/spar chosen per feature by
-#                                   leave-one-out CV (*_QC_CV_* settings)
-# auto_select_drift_correction() — drift_method="auto" (see its section below)
+# Within-batch drift correction, per feature and per batch.
+# Entry points: resolve_drift_fn() (fixed drift_method x basis, applied to each
+# batch from split_by_batch()) and auto_select_drift_correction() (drift = auto).
 # ─────────────────────────────────────────────────────────────────────────────
 
 split_by_batch <- function(se) {
@@ -32,10 +17,10 @@ split_by_batch <- function(se) {
 }
 
 
-# notame cubic spline drift correction (wraps notame::correct_drift()).
-# notame extrapolates its spline past the first/last QC; to apply the same
-# rule as every other fit here, each sample outside the QC range gets the
-# correction factor (corrected / original) of the nearest QC instead.
+# notame cubic spline drift correction (notame::correct_drift()).
+# notame extrapolates past the first/last QC. To match clamp_to_range(), each
+# sample outside the QC range gets the nearest QC's correction factor
+# (corrected / original) instead.
 process_batch <- function(se_b) {
   message("==> Processing Batch ", unique(colData(se_b)$Batch))
   out    <- correct_drift(se_b)
@@ -65,24 +50,17 @@ process_batch <- function(se_b) {
 # ─────────────────────────────────────────────────────────────────────────────
 # Fixed-parameter drift correction (drift_method = loess / huber / spline)
 #
-# Every family works the same way, per feature, per batch: fit a curve
-# (injection order -> log2 abundance) through the training group, then divide
-# every sample by predicted / median(training values). Only the curve differs,
-# so each family is just a predict_fn (see fit_predict_loess() /
-# fit_predict_huber() / fit_predict_spline() below):
-#   loess  -- local, flexible. Samples-based fits use family = "symmetric"
-#             (robust to single outlying samples).
-#   huber  -- one robust straight line (MASS::rlm, psi.huber). Rigid, but
-#             stable at small QC counts.
-#   spline -- cubic smoothing spline at a fixed spar. Smoother than LOESS,
-#             more flexible than Huber; no robust mode, hence the higher
-#             default spar for samples-based fits.
-#
-# Training group:
-#   QC     -- technical replicates; needs >= 4 finite QC values per feature.
-#   Sample -- biological samples, for batches without usable QC. Relies on
-#             randomised run order and is far noisier, so it needs more points
-#             (DRIFT_SAMPLE_MIN_OBS) and smoother defaults.
+# Per feature: fit injection order -> log2 abundance through the training
+# group, then divide every sample by predicted / median(training values).
+# Families differ only in the curve (fit_predict_*() below):
+#   loess  -- local, flexible. Samples-based fits use robust family = "symmetric".
+#   huber  -- one robust straight line (MASS::rlm). Rigid, but stable with few QC.
+#   spline -- smoothing spline at a fixed spar. No robust mode, hence the
+#             higher default spar for samples-based fits.
+# Training group: QC (technical replicates, >= 4 values per feature), or
+# biological samples for batches without usable QC. Samples rely on randomised
+# run order and are far noisier, so they need more points
+# (DRIFT_SAMPLE_MIN_OBS) and smoother defaults.
 # ─────────────────────────────────────────────────────────────────────────────
 
 # Stops with a clear message if any sample in the batch has a non-finite
@@ -131,18 +109,15 @@ drift_correct_batch <- function(se_b, predict_fn, label, train_group = "QC", min
 }
 
 # basis = "hybrid", per batch:
-#   1. qc_supports_batch() (enough QC, and they cover the batch)
-#      -> qc_fn (QC-anchored; can't remove biology).
-#   2. else, if validate = FALSE -> sample_fn unconditionally.
-#   3. else, >= min_ltqc_validate ltQC -> trial sample_fn, keep it only if the
-#      ltQC/Sample D-ratio (MAD(ltQC)/MAD(Sample)) improves. D-ratio rather than
-#      ltQC RSD alone, because removing real drift shrinks Sample spread too;
-#      only a disproportionate ltQC improvement counts. Note this uses ltQC to
-#      choose, so ltQC metrics for this recipe are not fully held-out (see
-#      ltqc_used_in_selection in method_comparison.csv).
-#   4. otherwise -> leave the batch uncorrected.
+#   1. qc_supports_batch() -> qc_fn (QC-anchored, can't remove biology).
+#   2. else if validate = FALSE -> sample_fn.
+#   3. else if >= min_ltqc_validate ltQC -> trial sample_fn, kept only if the
+#      ltQC/Sample D-ratio (MAD(ltQC)/MAD(Sample)) drops. D-ratio, not ltQC RSD,
+#      because removing real drift also shrinks Sample spread. ltQC drives the
+#      choice, so its metrics are not fully held-out (ltqc_used_in_selection).
+#   4. else leave the batch uncorrected.
 hybrid_correct_batch <- function(se_b, label, qc_fn, qc_desc, sample_fn,
-                                 min_qc_per_batch = 4, min_ltqc_validate = 3, validate = TRUE,
+                                 min_qc_per_batch, min_ltqc_validate, validate = TRUE,
                                  min_qc_coverage = 0) {
   cd    <- colData(se_b)
   batch <- unique(cd$Batch)
@@ -192,9 +167,9 @@ hybrid_correct_batch <- function(se_b, label, qc_fn, qc_desc, sample_fn,
   }
 }
 
-# Per-family settings for resolve_drift_fn(): how to build the QC and samples
-# predict_fn from `params`, and which per-feature CV grid (LOESS_QC_CV_SPANS /
-# HUBER_QC_CV_KS / SPLINE_QC_CV_SPARS) replaces the fixed QC parameter when set.
+# Per-family builders for resolve_drift_fn(): the QC and samples predict_fn from
+# `params`, and the per-feature CV grid that replaces the fixed QC parameter
+# when non-empty.
 DRIFT_FAMILIES <- list(
   loess = list(
     label       = "LOESS",
@@ -223,10 +198,9 @@ DRIFT_FAMILIES <- list(
   )
 )
 
-# QC coverage of a batch: share of its Sample and ltQC injections that lie
-# between its first and last QC. Samples outside that range can only get a
-# held (not fitted) correction, so a batch whose QCs stop early is poorly
-# served by a QC-based fit. 0 if the batch has < 2 QC.
+# Share of a batch's Sample and ltQC injections between its first and last QC.
+# Samples outside that range only get a held (not fitted) correction, so a
+# batch whose QCs stop early is poorly served by a QC fit. 0 if < 2 QC.
 qc_coverage <- function(type, inj) {
   qc    <- inj[type == "QC"]
   other <- inj[type %in% c("Sample", "ltQC")]
@@ -235,9 +209,9 @@ qc_coverage <- function(type, inj) {
   mean(other >= min(qc) & other <= max(qc))
 }
 
-# The one rule deciding whether a batch gets a QC-based drift fit (used by
-# basis = qc, hybrid and auto alike): >= min_qc QC and coverage >= min_coverage.
-# Returns TRUE/FALSE with a human-readable reason attribute for the log.
+# The one rule for whether a batch gets a QC-based fit (basis qc, hybrid and
+# auto): >= min_qc QC and coverage >= min_coverage. Returns TRUE/FALSE with a
+# "reason" attribute for the log.
 qc_supports_batch <- function(se_b, min_qc, min_coverage) {
   cd   <- colData(se_b)
   n_qc <- sum(cd$QC == "QC")
@@ -247,12 +221,10 @@ qc_supports_batch <- function(se_b, min_qc, min_coverage) {
                                  n_qc, min_qc, 100 * cov, 100 * min_coverage))
 }
 
-# Broadhurst et al. 2018 (Metabolomics 14:72): "If a nonlinear signal
-# correction algorithm is to be used, then it is recommended that at least
-# eight pooled QCs samples are used". A batch with fewer QC (but enough for
-# qc_supports_batch()) gets a linear Huber fit on its QC instead of LOESS /
-# spline / notame_spline; drift=auto offers it only Huber and flat. NULL or 0
-# turns the rule off.
+# Broadhurst et al. 2018 (Metabolomics 14:72) recommend >= 8 pooled QC for a
+# nonlinear correction. A batch with fewer QC that still passes
+# qc_supports_batch() gets a linear Huber QC fit instead of LOESS / spline /
+# notame_spline; drift = auto offers it only Huber and flat. NULL or 0 = off.
 qc_allows_nonlinear <- function(se_b, min_qc_nonlinear) {
   is.null(min_qc_nonlinear) || sum(colData(se_b)$QC == "QC") >= min_qc_nonlinear
 }
@@ -272,11 +244,9 @@ gate_by_qc_count <- function(se_b, min_qc_per_batch, min_qc_coverage, correct_fn
   correct_fn(se_b)
 }
 
-# Dispatch for the drift x basis axes (see R/method_spec.R): returns a
-# function(se_b, params) for every combination except drift = "auto", which
-# runs across all batches at once (auto_select_drift_correction()) and is
-# dispatched directly by run_correction(). `params` is the shared list of
-# resolved settings built in notame-workflow.r.
+# Returns function(se_b, params) for a drift_method x basis pair (see
+# R/method_spec.R). Not for drift = "auto", which needs all batches at once:
+# run_correction() calls auto_select_drift_correction() directly.
 resolve_drift_fn <- function(drift_method, basis) {
   if (drift_method == "notame_spline" && basis == "qc")
     return(function(se_b, p) gate_by_qc_count(se_b, p$min_qc_per_batch, p$min_qc_coverage, function(x) {
@@ -289,9 +259,8 @@ resolve_drift_fn <- function(drift_method, basis) {
   if (is.null(fam) || !basis %in% c("qc", "samples", "hybrid"))
     stop("No drift-correction dispatch for drift_method='", drift_method, "', basis='", basis, "'")
 
-  # QC-anchored step: per-feature CV over the grid if one is set, else the
-  # fixed parameter for every feature. A nonlinear family in a batch with too
-  # few QC for it (qc_allows_nonlinear()) uses the Huber settings instead.
+  # Per-feature CV over the grid if one is set, else the fixed parameter.
+  # Nonlinear families fall back to Huber per qc_allows_nonlinear().
   qc_step <- function(se_b, p) {
     f <- fam
     if (f$nonlinear && !qc_allows_nonlinear(se_b, p$min_qc_nonlinear)) {
@@ -332,40 +301,29 @@ resolve_drift_fn <- function(drift_method, basis) {
 # ─────────────────────────────────────────────────────────────────────────────
 # Auto-selected drift correction (drift_method = "auto")
 #
-# Candidates: LOESS at several spans, Huber at several k, smoothing spline at
-# several spar values, plus a "flat" baseline (no correction; its ratio is
-# always 1), so "don't correct this batch" competes on equal terms.
-#
-# QC tier (>= min_qc_per_batch QC): candidates are scored by leave-one-out CV
-# on that batch's QC (mean absolute log2 error).
-# Samples tier (too few QC, >= min_ltqc_validate ltQC): candidates are fit on
-# that batch's biological samples (robust LOESS, >= sample_min_obs points,
-# same as the fixed samples fit) and scored by the spread (SD, log2) of the
-# batch's ltQC after correction. Spread, not prediction error: ltQC is a
-# different material from the samples, so its level never matches a curve fit
-# on samples -- only whether the curve flattens ltQC is meaningful. This uses
-# ltQC to choose, so ltQC metrics for auto recipes are not fully held-out
-# (see ltqc_used_in_selection).
-# Neither: the batch is left uncorrected.
-#
-# Both tiers: a candidate that can't fit a feature is scored as "flat" there
-# (that is what applying it does), so every candidate is judged on the same
-# features. A batch's score per candidate is the median across features. A
-# candidate must beat flat by min_improvement (relative) to be applied.
-#
-# The family is chosen once per tier by rank across batches; the parameter
-# (and whether to correct at all) is chosen per batch. See
-# auto_select_drift_correction() below.
+# Candidates: LOESS spans, Huber k values and spline spar values, plus "flat"
+# (no correction, ratio 1), so "don't correct" competes on equal terms.
+# QC tier (qc_supports_batch()): scored by leave-one-out CV on the batch's QC
+# (mean absolute log2 error).
+# Samples tier (no QC support, >= min_ltqc_validate ltQC): fit on the batch's
+# samples, scored by the SD (log2) of its ltQC after correction. Spread, not
+# prediction error: ltQC is a different material, so its level never matches
+# a curve fit on samples. ltQC drives the choice, so ltQC metrics for auto
+# recipes are not fully held-out (ltqc_used_in_selection).
+# Neither tier: left uncorrected.
+# Scoring: aggregate_candidate_scores(); a candidate must beat flat by
+# min_improvement (relative). Family vs parameter choice: see
+# auto_select_drift_correction().
 # ─────────────────────────────────────────────────────────────────────────────
 
-# All fits happen in log2 space (drift is usually multiplicative, which is
-# linear-ish in log space) and return predictions on the raw scale. Callers
-# drop non-positive y before calling, so log2() is safe.
+# All fits work in log2 (drift is usually multiplicative) and return
+# predictions on the raw scale. Callers must drop y <= 0 first: the converters
+# store negative abundances as 0, and log2() needs y > 0.
 
-# One rule for every fit: the curve is only evaluated within the injection
-# range of the points it was fit to. Outside that range (e.g. samples after
-# the last QC) the correction is held at the curve's end value -- no
-# extrapolation, which can amplify a trend far beyond the data.
+# Every fit is evaluated only within the injection range of its training
+# points; outside it (e.g. samples after the last QC) the correction is held
+# at the curve's end value. No extrapolation: it can amplify a trend far
+# beyond the data.
 clamp_to_range <- function(x_new, x_train) pmin(pmax(x_new, min(x_train)), max(x_train))
 
 # Number of samples a fit on train_idx holds at an end value (for the log).
@@ -395,19 +353,17 @@ fit_predict_flat <- function(x_train, y_train, x_new) {
   rep(median(y_train), length(x_new))
 }
 
-# Fixed spar, not smooth.spline's own CV: the outer CV / held-out scoring
-# already picks between spar values, so an inner CV would be redundant.
+# Fixed spar, not smooth.spline's own CV: spar is a setting or is picked by
+# the outer CV / held-out scoring, so an inner CV would be redundant.
 fit_predict_spline <- function(x_train, y_train, x_new, spar) {
   fit <- suppressWarnings(smooth.spline(x_train, log2(y_train), spar = spar))
   pred_log <- as.numeric(suppressWarnings(predict(fit, clamp_to_range(x_new, x_train))$y))
   2^pred_log
 }
 
-# Builds the candidate list: LOESS at each span, Huber at each k, smoothing
-# spline at each spar, plus an optional flat baseline. Uses local() (not a
-# plain for loop) so each candidate's closure captures its own
-# span/k/spar value rather than the loop variable's final value.
-# loess_family = "symmetric" (robust LOESS) for fits on biological samples.
+# Candidates: LOESS per span, Huber per k, spline per spar, plus optional
+# flat. local() makes each closure capture its own value, not the loop
+# variable's last one. loess_family = "symmetric" for fits on samples.
 build_drift_candidates <- function(loess_spans, huber_ks, spline_spars = numeric(0), include_flat = TRUE,
                                    loess_family = "gaussian") {
   candidates <- list()
@@ -440,9 +396,8 @@ build_drift_candidates <- function(loess_spans, huber_ks, spline_spars = numeric
   candidates
 }
 
-# Extracts each candidate's family ("loess", "huber", "spline", or "flat")
-# from its name, as produced by build_drift_candidates() -- used to group
-# per-parameter candidates by family for rank_select_family() below.
+# Family of each candidate ("loess", "huber", "spline" or "flat"), parsed
+# from the names build_drift_candidates() gives.
 candidate_family <- function(candidates) {
   vapply(candidates, function(cand) {
     if (grepl("^loess", cand$name)) "loess"
@@ -452,11 +407,9 @@ candidate_family <- function(candidates) {
   }, character(1))
 }
 
-# Leave-one-out CV score for one feature, one candidate: mean absolute log2
-# error |log2(y_i) - log2(pred_i)| across held-out points. Log scale (like
-# the fits themselves), so scores are comparable across features with very
-# different abundances. Returns NA if the candidate couldn't be evaluated for
-# this feature at all (every held-out fit failed).
+# LOO-CV score of one candidate on one feature: mean |log2(y_i) - log2(pred_i)|
+# over held-out points. Log scale keeps scores comparable across abundances.
+# NA if every held-out fit failed.
 cv_score_feature <- function(x, y, predict_fn) {
   n <- length(y)
   errs <- rep(NA_real_, n)
@@ -469,18 +422,12 @@ cv_score_feature <- function(x, y, predict_fn) {
   mean(errs, na.rm = TRUE)
 }
 
-# Raw per-feature LOO-CV scores for every candidate on train_idx columns --
-# NOT aggregated here, so callers can pool rows across multiple batches
-# before aggregating (see auto_select_drift_correction()). Returns a
-# features x candidates matrix. This is by far the most expensive part of
-# drift_method="auto" (features x candidates x held-out points, easily
-# 100k+ small fits on real data), so progress is reported periodically --
-# a handful of messages at fixed intervals, not a redrawing terminal
-# progress bar, since
-# this runs inside Docker where output is a flat log rather than a live TTY
-# (a \r-redrawing bar would show up as one log line per update instead of
-# overwriting in place). progress_label, if given, prefixes each update
-# (e.g. the batch name) so multi-batch runs stay distinguishable in the log.
+# Per-feature LOO-CV scores on the train_idx columns: a features x candidates
+# matrix. Not aggregated: callers aggregate per batch
+# (aggregate_candidate_scores()) or pick per feature (qc_cv_correct_batch()).
+# The costliest step of drift = auto (100k+ small fits), so it logs progress
+# every 10% as plain lines: Docker logs are not a TTY, so a \r progress bar
+# would print one line per update.
 raw_feature_cv_scores <- function(mat, train_idx, inj, candidates, min_obs = 4,
                                    progress_label = NULL) {
   x_tr     <- inj[train_idx]
@@ -490,9 +437,6 @@ raw_feature_cv_scores <- function(mat, train_idx, inj, candidates, min_obs = 4,
   prefix <- if (is.null(progress_label)) "  " else paste0("  ", progress_label, ": ")
   for (i in seq_len(n_feat)) {
     y_tr <- as.numeric(mat[i, train_idx])
-    # y_tr > 0: excludes exact-zero abundances (msdial_to_notame()/
-    # xcms_to_notame() clamp negative values to 0, not NA) so log2() in
-    # fit_predict_loess()/fit_predict_huber() never sees a non-positive input.
     ok <- is.finite(y_tr) & is.finite(x_tr) & y_tr > 0
     if (sum(ok) >= min_obs) {
       xf <- x_tr[ok]; yf <- y_tr[ok]
@@ -506,14 +450,11 @@ raw_feature_cv_scores <- function(mat, train_idx, inj, candidates, min_obs = 4,
   scores
 }
 
-# Held-out score for one feature, one candidate: fit once on (x_train,
-# y_train) (the batch's samples), then measure the spread of the held-out
-# points (the batch's ltQC) after correction: SD of log2(y_test) -
-# log2(pred). The corrected log value is that difference plus a constant, so
-# this is exactly the ltQC SD the correction would leave, and it ignores the
-# level difference between ltQC and samples. "flat" scores the uncorrected
-# ltQC spread. Needs >= 2 test points (works with 2 ltQC per batch). Returns
-# NA if the candidate couldn't be evaluated.
+# Held-out score of one candidate on one feature: fit on the training points
+# (samples), then SD of log2(y_test) - log2(pred) over the test points (ltQC).
+# The corrected log value is that difference plus a constant, so this is the
+# ltQC SD left after correction, whatever the ltQC/sample level difference.
+# "flat" gives the uncorrected spread. Needs >= 2 test points; else NA.
 holdout_score_feature <- function(x_train, y_train, x_test, y_test, predict_fn) {
   if (length(y_test) < 2) return(NA_real_)
   pred <- tryCatch(predict_fn(x_train, y_train, x_test), error = function(e) NULL)
@@ -521,11 +462,9 @@ holdout_score_feature <- function(x_train, y_train, x_test, y_test, predict_fn) 
   sd(log2(y_test) - log2(pred))
 }
 
-# Raw per-feature held-out scores for every candidate, fit on train_idx and
-# evaluated on test_idx -- same features x candidates matrix shape as
-# raw_feature_cv_scores(), same progress-reporting convention. min_obs
-# applies to the training side; the test side needs >= 2 finite, positive
-# observations.
+# Like raw_feature_cv_scores(), but fit on train_idx and scored on test_idx
+# (holdout_score_feature()). min_obs is for the training side; the test side
+# needs >= 2 finite, positive values.
 raw_feature_holdout_scores <- function(mat, train_idx, test_idx, inj, candidates, min_obs = 4,
                                         progress_label = NULL) {
   x_tr   <- inj[train_idx]
@@ -551,12 +490,11 @@ raw_feature_holdout_scores <- function(mat, train_idx, test_idx, inj, candidates
   scores
 }
 
-# Per-candidate batch score from a features x candidates score matrix (one
-# column must be "flat"). A candidate that couldn't fit a feature leaves it
-# uncorrected when applied, so it gets flat's score there; then every
-# candidate is the median over the same features (those flat could score).
-# Without this, a candidate that fails on the hard features would be judged
-# only on the easy ones and look better than it is.
+# Per-candidate batch score from a features x candidates matrix (needs a
+# "flat" column): the median over the features flat could score. Where a
+# candidate couldn't fit a feature it gets flat's score, since applying it
+# leaves that feature uncorrected. Otherwise a candidate that fails on hard
+# features would be judged only on easy ones and look better than it is.
 aggregate_candidate_scores <- function(scores) {
   flat <- scores[, "flat"]
   use  <- !is.na(flat)
@@ -578,15 +516,10 @@ pick_candidate <- function(agg, allowed_ci, flat_ci, min_improvement) {
   best
 }
 
-# Fits predict_fn on train_idx columns (per feature) and applies the
-# resulting correction ratio to every column -- same normalisation
-# convention as drift_correct_batch()
-# (ratio = predicted / training median; a flat/no-op candidate always gives
-# ratio == 1 everywhere). Features with fewer than min_obs finite training
-# observations, or where the fit errors, are left uncorrected. quiet = TRUE
-# suppresses the skip-count message, for trial applications during candidate
-# scoring (where printing one line per batch x candidate would be noisy) --
-# left FALSE for the final, actually-applied correction.
+# Fits predict_fn per feature on the train_idx columns and divides every
+# column by predicted / median(training values); flat gives ratio 1. Features
+# with < min_obs finite, positive training values, or whose fit errors, stay
+# uncorrected. quiet = TRUE silences the skip count (for trial fits).
 apply_drift_candidate_to_batch <- function(mat, train_idx, inj, predict_fn, min_obs = 4,
                                             quiet = FALSE, return_counts = FALSE) {
   n_feat    <- nrow(mat)
@@ -595,7 +528,6 @@ apply_drift_candidate_to_batch <- function(mat, train_idx, inj, predict_fn, min_
   x_tr      <- inj[train_idx]
   for (i in seq_len(n_feat)) {
     y_tr <- as.numeric(mat[i, train_idx])
-    # y_tr > 0: the converters store negative abundances as 0, and log2() needs > 0.
     ok   <- is.finite(y_tr) & is.finite(x_tr) & y_tr > 0
     if (sum(ok) < min_obs) { n_obs <- n_obs + 1L; next }
     tryCatch({
@@ -613,27 +545,11 @@ apply_drift_candidate_to_batch <- function(mat, train_idx, inj, predict_fn, min_
   mat
 }
 
-# Per-feature QC-based drift correction: instead of one span/k shared across
-# every feature, evaluates a candidate grid (LOESS spans, Huber k's, or both
-# -- whichever of loess_spans/huber_ks is non-empty) via leave-one-out CV on
-# QC independently for EACH feature, and uses that feature's own best-scoring
-# candidate to fit and apply the correction. Mirrors how notame::correct_drift()
-# 's smooth.spline() step auto-selects its own smoothing parameter per feature
-# via CV rather than sharing one value dataset-wide.
-#
-# Deliberately different from auto_select_drift_correction(), which pools
-# evidence across features WITHIN a batch to pick one shared winner for that
-# batch (batches themselves are never pooled together, each selects
-# independently) -- this is intentionally per-feature instead. That's safe
-# specifically because it only ever runs on QC: QC points are pure technical
-# replicates, so a flexible per-feature fit has nothing biological to
-# overfit, unlike a samples-based fit would (see the "Fixed-parameter drift
-# correction" notes above) -- which is why this isn't offered for the QC-free tier.
-#
-# Reuses raw_feature_cv_scores() (the same features x candidates LOO-CV
-# machinery auto_select_drift_correction() uses) but picks a winner per row
-# (per feature) instead of pooling scores across rows into one dataset-wide
-# choice.
+# QC fit with the span/k/spar picked per feature by LOO-CV on QC
+# (raw_feature_cv_scores()), as notame::correct_drift() picks its spline
+# smoothing per feature. auto_select_drift_correction() instead picks one
+# candidate per batch. Per-feature choice is safe only on QC: technical
+# replicates have no biology to overfit, so there is no samples-based version.
 qc_cv_correct_batch <- function(se_b, loess_spans = numeric(0), huber_ks = numeric(0),
                                  spline_spars = numeric(0), min_obs = 4) {
   inj    <- check_finite_injection_order(se_b)
@@ -691,9 +607,8 @@ qc_cv_correct_batch <- function(se_b, loess_spans = numeric(0), huber_ks = numer
   se_b
 }
 
-# Classifies each batch into a tier, same rule as hybrid_correct_batch():
-# "qc" (qc_supports_batch()), "sample" (no QC support but >= min_ltqc_validate
-# ltQC), or "none".
+# Tier of a batch, same rule as hybrid_correct_batch(): "qc" if
+# qc_supports_batch(), else "sample" if >= min_ltqc_validate ltQC, else "none".
 classify_drift_tier <- function(se_b, min_qc_per_batch, min_ltqc_validate, min_qc_coverage = 0) {
   cd <- colData(se_b)
   if (qc_supports_batch(se_b, min_qc_per_batch, min_qc_coverage)) return("qc")
@@ -701,30 +616,14 @@ classify_drift_tier <- function(se_b, min_qc_per_batch, min_ltqc_validate, min_q
   "none"
 }
 
-# Picks ONE family (loess/huber/spline) to restrict the per-batch candidate
-# search to, pooling evidence across every eligible batch via RANK, not raw
-# score magnitude -- specifically to avoid two dominance failure modes a
-# magnitude-based pool would have: a high-noise batch's inflated absolute
-# scores swamping a clean batch's more reliable but smaller-magnitude signal,
-# and a batch with more evaluable features implicitly getting more "votes"
-# than a smaller/noisier one just by contributing more raw values. Per batch,
-# each family is reduced to its own best-achievable score there (min across
-# that family's own parameter grid, using the same per-batch
-# median-across-features aggregate the unrestricted per-batch selection
-# already uses); those per-batch family-bests are then ranked 1st/2nd/3rd
-# within that batch, and ranks (not the underlying scores) are averaged
-# across batches -- so every batch contributes exactly one vote, regardless
-# of its own noise level or feature count, same principle as a Friedman-style
-# rank-sum comparison across blocks. "flat" is excluded -- it isn't a family
-# to lock the search to, it's a baseline that stays available regardless of
-# which family wins (see select_qc_candidate_per_batch()/
-# select_sample_candidate_per_batch()'s use of this function's result).
-#
-# agg_by_batch: list of per-candidate aggregate-score vectors, one per
-# eligible batch, all using the same candidates/order. families:
-# candidate_family(candidates) for that same candidate list. Returns the
-# winning family name, or NA if no batch had usable evidence for more than
-# one family (nothing to lock to -- caller should fall back to unrestricted).
+# Picks one family (loess/huber/spline) for a tier. Per batch, each family's
+# best score (min over its grid) is ranked; the lowest mean rank across
+# batches wins. Ranks, not raw scores, so a noisy batch or one with many
+# features can't outweigh the others: one vote per batch, as in a Friedman
+# rank-sum. "flat" is not a family; it stays available to every batch.
+# agg_by_batch: one per-candidate score vector per batch (same candidate
+# order); families: candidate_family() of those candidates. Returns NA if no
+# batch scored any family (caller then searches unrestricted).
 rank_select_family <- function(agg_by_batch, families) {
   fam_levels <- setdiff(unique(families), "flat")
   if (length(fam_levels) <= 1) return(if (length(fam_levels) == 1) fam_levels else NA_character_)
@@ -751,27 +650,14 @@ rank_select_family <- function(agg_by_batch, families) {
   names(avg_rank)[which.min(avg_rank)]
 }
 
-# For EACH batch in `eligible_idx` (indices into `batches`) independently:
-# evaluates every candidate via per-feature LOO-CV on that batch's own QC
-# data, aggregates by median, and picks that batch's own best-scoring
-# candidate. No evidence is borrowed from other batches -- deliberately, per
-# the same reasoning as hybrid_correct_batch()'s per-batch tier
-# decision: each batch's own correction should draw only on its own
-# evidence, not a shared pooled estimate that could mask a batch behaving
-# differently from the rest.
-# Returns list(winners=, log=): winners is a list of winners, one per entry
-# in eligible_idx (NULL for a batch where no candidate could be evaluated --
-# too few QC observations per feature); log is a data.frame with one row per
-# (batch, candidate) -- batch, tier, candidate, score_method, prediction_score,
-# ltqc_dratio, selected -- for the caller to save alongside the corrected
-# output (see notame-workflow.r's per-method output writing), so the
-# reasoning behind each batch's choice survives past the console log.
-# Also prints, per batch and candidate, that batch's ltQC/Sample D-ratio --
-# informational only, does not affect selection: LOO-CV on QC is already a
-# legitimate, non-circular criterion, so D-ratio here is only a sanity-check
-# cross-reference (same reasoning as ltqc_permanova_* alongside
-# qc_permanova_* in qc_metrics.R -- if LOO-CV improves but D-ratio disagrees,
-# that disagreement is itself worth noticing, not something to average away).
+# QC tier of auto: for each batch in `eligible_idx` (indices into `batches`),
+# scores every candidate by LOO-CV on that batch's QC, locks one family
+# across batches (rank_select_family()), then picks each batch's winner from
+# its own scores only (pick_candidate()). The ltQC/Sample D-ratio is logged
+# per candidate as a cross-check only; it does not affect selection.
+# Returns list(winners, log): winners has one entry per eligible batch (NULL
+# if nothing could be scored); log has one row per (batch, candidate) for the
+# output files.
 select_qc_candidate_per_batch <- function(batches, batch_names, eligible_idx, candidates, min_cv_obs,
                                           min_improvement = 0, min_qc_nonlinear = 0) {
   if (length(eligible_idx) == 0) return(list(winners = list(), log = NULL))
@@ -783,9 +669,9 @@ select_qc_candidate_per_batch <- function(batches, batch_names, eligible_idx, ca
   flat_ci  <- which(families == "flat")
   linear_ci <- which(families %in% c("huber", "flat"))
 
-  # --- Pass 1: compute each batch's scores once (no winner decided yet) ---
-  # A batch with fewer than min_qc_nonlinear QC is scored on Huber and flat
-  # only (qc_allows_nonlinear()); its nonlinear candidates stay NA.
+  # --- Pass 1: score each batch ---
+  # A batch failing qc_allows_nonlinear() is scored on Huber and flat only;
+  # its nonlinear candidates stay NA.
   batch_data <- vector("list", length(eligible_idx))
   for (row in seq_along(eligible_idx)) {
     bi     <- eligible_idx[row]
@@ -819,8 +705,7 @@ select_qc_candidate_per_batch <- function(batches, batch_names, eligible_idx, ca
     batch_data[[row]] <- list(bi = bi, agg = agg, dratios = qc_dratios, linear_only = linear_only)
   }
 
-  # --- Family lock: rank-pooled across the eligible batches that may use
-  # every family (Huber-only batches don't vote) ---
+  # --- Family lock (Huber-only batches don't vote) ---
   voters <- !vapply(batch_data, `[[`, logical(1), "linear_only")
   if (!all(voters))
     message("==> QC-tier: ", sum(!voters), " batch(es) with fewer than ", min_qc_nonlinear,
@@ -828,7 +713,7 @@ select_qc_candidate_per_batch <- function(batches, batch_names, eligible_idx, ca
             if (any(voters)) paste0("; the family lock is decided by the other ", sum(voters)) else "")
   locked_family <- rank_select_family(lapply(batch_data[voters], `[[`, "agg"), families)
   if (!any(voters)) {
-    # nothing to lock: every batch is already restricted to Huber + flat
+    # nothing to lock: every batch is already Huber + flat only
   } else if (is.na(locked_family)) {
     message("==> QC-tier: no family could be ranked ",
             "(only one family in the grid, or no usable evidence) -- leaving search unrestricted")
@@ -878,19 +763,12 @@ select_qc_candidate_per_batch <- function(batches, batch_names, eligible_idx, ca
   list(winners = winners, log = do.call(rbind, log_rows))
 }
 
-# Same idea as select_qc_candidate_per_batch(), for the samples-based tier:
-# for EACH batch in `eligible_idx` independently, fits every candidate on
-# that batch's own Sample rows (min_obs per feature, robust LOESS) and scores
-# it by the spread of that batch's ltQC after correction
-# (holdout_score_feature()). ltQC is never used for fitting, only to score.
-#
-# Not D-ratio: a candidate can improve D-ratio just by over-smoothing the
-# Sample data it was fit on (shrinking MAD(Sample)); ltQC spread can't be
-# gamed that way. D-ratio is still computed and logged, informational only.
-#
-# `eligible_idx` should already be restricted to batches with >= 2 ltQC
-# (AUTO_MIN_LTQC_VALIDATE). Returns list(winners=, log=), same shape as
-# select_qc_candidate_per_batch().
+# Samples tier of auto, as select_qc_candidate_per_batch(): candidates are
+# fit on the batch's Sample columns and scored by its ltQC spread after
+# correction (holdout_score_feature()); ltQC is never used to fit.
+# Not D-ratio: a candidate can lower D-ratio just by over-smoothing the
+# samples it was fit on (shrinking MAD(Sample)); ltQC spread can't be gamed
+# that way. D-ratio is still logged. Scoring needs >= 2 ltQC per batch.
 select_sample_candidate_per_batch <- function(batches, batch_names, eligible_idx, candidates, min_obs,
                                               min_improvement = 0) {
   if (length(eligible_idx) == 0) return(list(winners = list(), log = NULL))
@@ -902,7 +780,7 @@ select_sample_candidate_per_batch <- function(batches, batch_names, eligible_idx
   families <- candidate_family(candidates)
   flat_ci  <- which(families == "flat")
 
-  # --- Pass 1: compute each batch's scores once (no winner decided yet) ---
+  # --- Pass 1: score each batch ---
   batch_data <- vector("list", length(eligible_idx))
   for (row in seq_along(eligible_idx)) {
     bi         <- eligible_idx[row]
@@ -929,7 +807,7 @@ select_sample_candidate_per_batch <- function(batches, batch_names, eligible_idx
     batch_data[[row]] <- list(bi = bi, agg = agg, dratios = dratios)
   }
 
-  # --- Family lock: rank-pooled across all eligible batches ---
+  # --- Family lock ---
   locked_family <- rank_select_family(lapply(batch_data, `[[`, "agg"), families)
   if (is.na(locked_family)) {
     message("==> Samples-tier: no family could be ranked ",
@@ -978,50 +856,19 @@ select_sample_candidate_per_batch <- function(batches, batch_names, eligible_idx
   list(winners = winners, log = do.call(rbind, log_rows))
 }
 
-# Two decisions are made at two different grains, deliberately -- not one
-# pooled decision and not one fully per-batch decision:
-#
-#   1. WHICH FAMILY (loess/huber/spline) -- pooled across all eligible
-#      batches in a tier, via rank_select_family()'s rank-sum (not raw score
-#      magnitude, which would let a high-noise or feature-rich batch dominate
-#      the pool). This is a coarse, dataset-level question -- "which curve
-#      shape generally suits this study's drift" -- where pooling gives real
-#      statistical power the alternative (deciding it from one batch's own
-#      often-modest QC/ltQC count) wouldn't have. It also keeps every
-#      batch's residual noise the same qualitative shape going into the
-#      batch-correction step, not just matched magnitude (which ComBat's own
-#      variance-equalisation step already handles regardless).
-#   2. WHICH PARAMETER within that family, and WHETHER to apply anything at
-#      all -- still decided independently per batch, from that batch's own
-#      evidence only (LOO-CV on its own QC, or ltQC spread after correction
-#      on its own samples), never borrowed from other batches. This is the
-#      fine-grained, batch-level question -- "how much should THIS batch be
-#      smoothed" -- where per-batch data genuinely differs (QC count, noise
-#      level, how much drift is actually present), so forcing one shared
-#      answer here would be the wrong kind of pooling. "flat" (no-op) stays
-#      available to every batch regardless of which family won, so a batch
-#      that doesn't need correction can still say so.
-#
-# `basis` controls which batches are eligible to select (and receive) their
-# own candidate:
-#   "hybrid"  -- batches are tiered by QC/ltQC coverage (classify_drift_tier());
-#                QC-tier batches each independently select from the
-#                QC-anchored candidates, sample-tier batches each
-#                independently select from the samples-based candidates. A
-#                "none"-tier batch (insufficient QC AND ltQC) is left
-#                uncorrected.
-#   "qc"      -- every batch with >= min_qc_per_batch QC independently
-#                selects (and receives) its own QC-anchored candidate; no
-#                samples-based selection is attempted at all. Batches below
-#                the threshold are left uncorrected, with no samples-based
-#                fallback -- this is what makes basis="qc" strictly QC-only,
-#                unlike "hybrid".
-#   "samples" -- every batch with >= min_ltqc_validate ltQC independently
-#                selects (and receives) its own samples-based candidate,
-#                scored by ltQC spread after correction. A batch below
-#                that threshold has no held-out evidence to select from at
-#                all and is left uncorrected (there is no shared winner
-#                from other batches to fall back on).
+# drift = "auto". Two decisions at two grains:
+#   1. Family (loess/huber/spline): pooled across a tier's batches by
+#      rank_select_family(). Which curve shape suits the study's drift is a
+#      dataset-level question, and one batch's few QC/ltQC give little power.
+#      It also gives every batch residual noise of the same shape before
+#      batch correction.
+#   2. Parameter, and whether to correct at all: per batch, from its own
+#      evidence only, since QC count, noise and drift differ by batch. "flat"
+#      stays available, so a batch can decline correction.
+# Eligible batches by basis: hybrid -> classify_drift_tier() (QC tier, samples
+# tier, or uncorrected); qc -> qc_supports_batch() only, no samples fallback;
+# samples -> >= min_ltqc_validate ltQC. All others stay uncorrected.
+# Returns list(batches, log): per-batch SEs and the selection log.
 auto_select_drift_correction <- function(data,
                                           basis               = c("hybrid", "qc", "samples"),
                                           loess_spans        = c(0.5, 0.75, 0.9),
@@ -1030,8 +877,8 @@ auto_select_drift_correction <- function(data,
                                           sample_loess_spans  = c(0.3, 0.6, 0.9),
                                           sample_huber_ks     = c(1.0, 1.345, 2.0),
                                           sample_spline_spars = c(0.5, 0.7, 0.9),
-                                          min_qc_per_batch    = 4,
-                                          min_ltqc_validate   = 3,
+                                          min_qc_per_batch,
+                                          min_ltqc_validate,
                                           min_cv_obs          = 4,
                                           sample_min_obs      = 10,
                                           min_improvement     = 0.05,
@@ -1068,7 +915,7 @@ auto_select_drift_correction <- function(data,
     qc_eligible_idx     <- integer(0)
     qc_apply_idx        <- integer(0)
     sample_eligible_idx <- which(n_ltqc >= min_ltqc_validate)
-    sample_apply_idx    <- sample_eligible_idx  # per-batch: only batches that selected for themselves
+    sample_apply_idx    <- sample_eligible_idx
     for (bi in seq_along(batches))
       message("  Batch ", batch_names[bi], ": ", n_ltqc[bi], " ltQC sample(s) (",
               if (bi %in% sample_eligible_idx) paste0(">= ", min_ltqc_validate, ", selects its own candidate")
