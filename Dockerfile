@@ -40,6 +40,9 @@ RUN RENV_VERSION=$(grep -A1 '"Package": "renv"' renv.lock | sed -n 's/.*"Version
 RUN Rscript -e "options(BiocManager.version = '3.22'); renv::install(c('pROC','plsdepot','fdrtool','scatterplot3d','ggfortify','RColorBrewer','ggplot2','gridExtra'), prompt = FALSE); renv::restore(prompt = FALSE)"
 
 COPY . .
+# A Windows checkout can give the shell scripts CRLF line endings, which sh
+# can't run; strip them.
+RUN sed -i 's/\r$//' docker-entrypoint.sh tests/*.sh
 # .git is excluded from the build context, so the commit is passed in at
 # build time and recorded in each run's Settings sheet / run_parameters.txt:
 #   docker build --build-arg GIT_COMMIT=$(git rev-parse --short HEAD) -t notame-workflow .
