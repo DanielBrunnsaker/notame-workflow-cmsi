@@ -155,9 +155,9 @@ check("held-out sQC: each refit sees its fold's sQC as samples, every sQC is hel
       all(mapply(function(l, h) all(l[h] == "Sample"), seen, hidden)) &&
       identical(unname(oof), unname(assay(se, 1)[, qc])))
 row <- function(m, lt, ho, sq) data.frame(method = m, ltqc_median_RSD_r = lt, heldout_qc_RSD_r = ho, median_RSD_r = sq)
-check("comparison QC columns: ltQC, else held-out sQC, else the fitted sQC",
-      comparison_qc_source(row("a", 0.2, 0.3, 0.1))$from == "ltQC" &&
-      comparison_qc_source(row("a", NA, 0.3, 0.1))$from == "held-out sQC" &&
+check("comparison QC columns: held-out sQC if asked for, else ltQC, else the fitted sQC",
+      comparison_qc_source(row("a", 0.2, 0.3, 0.1))$from == "held-out sQC" &&
+      comparison_qc_source(row("a", 0.2, NA, 0.1))$from == "ltQC" &&
       comparison_qc_source(row("a", NA, NA, 0.1))$from == "sQC (fitted on)")
 if (requireNamespace("notame", quietly = TRUE)) {
   suppressPackageStartupMessages(library(notame))   # merge_notame_sets()
@@ -430,6 +430,14 @@ check("every suggested recipe is valid",
 check("not randomised: combat gets a caution, ruv_s doesn't",
       length(recipe_cautions("auto:hybrid:combat", randomised = FALSE)) > 0 &&
       length(recipe_cautions("auto:hybrid:ruv_s", randomised = FALSE)) == 0)
+gappy <- recipe_advice(gaps = TRUE)
+check("many gaps: placeholder methods get a caution and drop out; gap-tolerant ones are suggested",
+      length(recipe_cautions("none:none:waveica", gaps = TRUE)) > 0 &&
+      length(recipe_cautions("auto:hybrid:combat", gaps = TRUE)) == 0 &&
+      !any(grepl("tiger|serrf|waveica", gappy$compare)) && all(c("auto:hybrid:limma", "none:none:pmp_qcrsc") %in% gappy$compare))
+check("too few sQC and ltQC not in every batch: hybrid gets a caution",
+      length(recipe_cautions("auto:hybrid:combat", incomplete = TRUE, ltqc = "some")) > 0 &&
+      length(recipe_cautions("auto:hybrid:combat", incomplete = TRUE, ltqc = "all")) == 0)
 one <- recipe_advice(one_batch = TRUE)
 check("one batch: only drift recipes are suggested, and between-batch methods get a caution",
       all(vapply(c(one$start, one$compare), function(r) !parse_correction_method_spec(r)$batch %in%

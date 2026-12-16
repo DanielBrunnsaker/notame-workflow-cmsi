@@ -83,7 +83,7 @@ Output folders are namespaced by `{COLUMN}_{POLARITY}` (e.g. `RP_POS`, `HILIC_NE
 A Shiny app sets up a run, starts it and shows how far it has got. It has four tabs:
 
 1. **Data**: the input type, the input files and the output folder (pick them with Browse, or type a path), column and polarity.
-2. **Study design and recipes**: one batch or several, then the two questions from [Choosing methods](#choosing-methods), and whether to compare the recipes on held-out sQC (for data without ltQC). The app suggests recipes for your answers and warns about recipes that don't fit your study.
+2. **Study design and recipes**: the six questions from [Choosing methods](#choosing-methods). The app suggests recipes for your answers and warns about recipes that don't fit your study. Without an ltQC, a box under the recipes scores them on held-out sQC.
 3. **Settings**: only the settings that apply to your input and recipes, grouped by step, each showing its default. Advanced settings are hidden until you turn on *Show advanced settings*. Leave a field as it is to use the default.
 4. **Save and run**: a table of your choices and the `config.yaml` they make, then *Save* or *Save and run*. The app writes `config.yaml` to the output folder, and the pipeline reads it; anything not in it uses the default. While the pipeline runs, a flowchart shows its steps (for each recipe: drift, batch, imputation, output), the current step and the end of the log. When it has finished, a link opens the report.
 
@@ -376,68 +376,77 @@ samples where the feature was detected) as a percentage of the samples.
 
 ## Choosing methods
 
-Two questions decide which recipes fit your data: how the QC are set up, and whether the samples were randomised. With [one batch](#one-batch) only drift matters. The table at the end of this section says what to run.
+Six questions about your study decide which recipes fit. The GUI asks them on its design tab; the table at the end of this section says what to run.
 
-### 1. How are the QC set up?
+### 1. How many batches?
 
-`QC_REFERENCE` tells the pipeline which of the first two designs you have; the third can happen with either.
+With one batch there is nothing to line up between batches, so only drift correction matters. `combat`, `limma`, `ruv_s` and `waveica` act only between batches: with one batch they are skipped, and the recipe gives what its drift step alone gives (`auto:hybrid:combat` = `auto:hybrid:none`, `none:none:waveica` = `none:none:none`). The log says so at the start. `tiger`, `serrf`, `pmp_qcrsc` and `batchcorr` still correct drift. Use `QC_REFERENCE=QC` and go on to question 3.
 
-| Design | What you have | Set |
-|---|---|---|
-| **A. One sQC pool** | The same pooled QC (sQC) in every batch; ltQC optional | `QC_REFERENCE=QC` (default) |
-| **B. Local sQC pools + ltQC** | An sQC pool made per batch (e.g. per week), and a long-term QC (ltQC), the same material in every batch | `QC_REFERENCE=ltQC` |
-| **C. Incomplete QC** | Some batches have too few sQC, sQC that stop early, or no ltQC | Either, plus `basis=hybrid` |
+### 2. Is the sQC the same in every batch?
 
-**Why B needs its own setting.** Pools made from different samples differ in composition, so the spread of sQC across batches is partly biology. Broadhurst et al. 2018 measure precision across "as many batches as there are pooled QCs from one source". With `QC_REFERENCE=ltQC`:
+| Your sQC (pooled QC) | Set |
+|---|---|
+| **One pool** for the whole study, in every batch | `QC_REFERENCE=QC` (default) |
+| **A new pool for each batch** (e.g. per week), with an ltQC (the same material) in every batch | `QC_REFERENCE=ltQC` |
+
+**Why a pool per batch needs its own setting.** Pools made from different samples differ in composition, so the spread of sQC across batches is partly biology. Broadhurst et al. 2018 measure precision across "as many batches as there are pooled QCs from one source". With `QC_REFERENCE=ltQC`:
 
 - the study-wide RSD and D-ratio (and the `_rsdXX` files) come from the ltQC; sQC are compared only within their batch (`_batchrsdXX`);
 - `ruv_s` uses the ltQC as the between-batch replicate set and each batch's sQC as its own set;
 - `tiger`, `pmp_qcrsc` and `batchcorr` are not allowed (the run stops): they line the batches up on the sQC, which needs one sQC pool for the whole study;
 - WaveICA searches score on the ltQC.
 
-Drift correction works the same in both, since it fits within a batch, where the pool is the same. `QC_DETECTION_LIMIT` always uses the sQC, since the pool represents the study samples. The ltQC metrics need ≥ 2 and ≥ 50% of a feature's ltQC values present; the log reports how many features have one.
+Drift correction works the same either way, since it fits within a batch, where the pool is the same. `QC_DETECTION_LIMIT` always uses the sQC, since the pool represents the study samples.
 
-**QC support.** A batch gets a QC-based drift fit only if it has at least `DRIFT_MIN_QC_PER_BATCH` sQC (5), and at least `DRIFT_MIN_QC_COVERAGE` (80%) of its samples and ltQC are injected between its first and last sQC. Nonlinear QC fits need `DRIFT_MIN_QC_NONLINEAR` (8) sQC. Batches without QC support are what make a study design C; the log shows QC count and coverage per batch.
+### 3. Is there an ltQC in every batch?
 
-### 2. Were the samples randomised?
+No correction is fitted on the ltQC, so they show fairly how well each recipe worked: the comparison takes its QC columns from them. The ltQC metrics need ≥ 2 and ≥ 50% of a feature's ltQC values present; the log reports how many features have one. Without ltQC, the comparison would score the recipes on the sQC they were fitted on, which flatters the methods that follow the sQC closely: set `QC_HOLDOUT_FOLDS=5` to score them on held-out sQC instead (see [Method comparison](#method-comparison)). Do the same if only some batches have ltQC: the ltQC metrics then leave the other batches out, while held-out sQC cover every batch with sQC. A new sQC pool for each batch needs an ltQC; batches without one have nothing that lines them up with the others for `ruv_s`.
+
+### 4. Does every batch have enough sQC?
+
+A batch gets a QC-based drift fit only if it has at least `DRIFT_MIN_QC_PER_BATCH` sQC (5), and at least `DRIFT_MIN_QC_COVERAGE` (80%) of its samples and ltQC are injected between its first and last sQC. Nonlinear QC fits need `DRIFT_MIN_QC_NONLINEAR` (8) sQC. The log shows the sQC count and coverage per batch. If some batches fall short, use `basis=hybrid`: it fits those batches on their samples instead, and keeps that fit only if the batch's ltQC improve. A batch with neither enough sQC nor ltQC stays uncorrected (`DRIFT_HYBRID_VALIDATE=FALSE` keeps the samples fit unchecked).
+
+### 5. Are many values missing?
+
+The drift step fits each feature on its measured values. Of the batch methods, `combat` and `limma` (through HarmonizR) and `pmp_qcrsc` also fit around the gaps. `ruv_s`, `waveica`, `serrf`, `tiger` and `batchcorr` need a complete matrix, so they first fill each gap with half the feature's smallest value in its batch (LoD/2), and those placeholders shape the fit; the gaps are put back and imputed afterwards either way. With many gaps, prefer the methods that fit around them, or raise `MIN_BATCH_DETECTION_FRAC` so that features with many gaps are filtered out first.
+
+### 6. Were the samples randomised?
 
 Most batch methods line batches up on the samples themselves: they make every batch's samples look alike. That is right when each batch holds a random mix of the study. When batches differ in biology (one site, time point or group per batch), it removes that biology too. Then use a method that lines batches up on the QC, which are the same material in every batch. The same goes for run order within a batch: `basis=samples` takes any trend in the samples for drift.
 
-| Method | Lines batches up on | A. One sQC pool | B. Local pools + ltQC | C. Incomplete QC |
-|---|---|---|---|---|
-| **Drift step** (within each batch) | | | | |
-| `loess`, `huber`, `spline`, `auto` with `basis=qc`; `notame_spline` | — (fit on the sQC) | ✓ | ✓ each batch on its own pool | Batches without QC support stay uncorrected |
-| `loess`, `huber`, `spline`, `auto` with `basis=hybrid` | — (sQC; samples where QC are missing) | ✓ | ✓ | ✓ the samples fit is kept only if the batch's ltQC improve (needs ≥ 2 ltQC) |
-| `loess`, `huber`, `spline`, `auto` with `basis=samples` | — (fit on the samples) | Works, but ignores the QC | As A | For batches with no usable QC |
-| **Batch step** | | | | |
-| `ruv_s` | QC: all sQC (A), the ltQC (B) | ✓ | ✓ | ⚠ a batch without replicates has nothing to anchor it |
-| `pmp_qcrsc` | sQC | ✓ | ✗ needs one sQC pool for the whole study (the run stops) | ⚠ batches below `DRIFT_MIN_QC_NONLINEAR` sQC stay raw |
-| `batchcorr` | sQC | ✓ | ✗ needs one sQC pool for the whole study (the run stops) | ✗ the run stops if a batch's QC fit fails |
-| `tiger` | sQC (one study-wide target) | ✓ `none:none:tiger` | ✗ needs one sQC pool for the whole study (the run stops) | Batches without nonlinear QC support stay uncorrected |
-| `combat`, `limma` | Samples (batch means; ComBat also the spread) | ✓ | ✓ | ✓ |
-| `waveica` | Samples (components linked to batch) | ✓ | ✓ | ✓ |
-| `serrf` | Samples (batch medians); drift from the sQC | ✓ | ✓ | ✗ needs ≥ 2 sQC in every batch, else the run stops |
-
-### One batch
-
-With one batch there is nothing to line up between batches, so only drift correction matters. `combat`, `limma`, `ruv_s` and `waveica` act only between batches: with one batch they are skipped, and the recipe gives what its drift step alone gives (`auto:hybrid:combat` = `auto:hybrid:none`, `none:none:waveica` = `none:none:none`). The log says so at the start. `tiger`, `serrf`, `pmp_qcrsc` and `batchcorr` still correct drift. Use `QC_REFERENCE=QC` (an ltQC, if you have one, is still scored as a held-out QC).
+| Method | Lines batches up on | One sQC pool | A pool per batch | Too few sQC in some batches | Many gaps |
+|---|---|---|---|---|---|
+| **Drift step** (within each batch) | | | | | |
+| `loess`, `huber`, `spline`, `auto` with `basis=qc`; `notame_spline` | — (fit on the sQC) | ✓ | ✓ each batch on its own pool | Those batches stay uncorrected | ✓ |
+| `loess`, `huber`, `spline`, `auto` with `basis=hybrid` | — (sQC; samples where QC are missing) | ✓ | ✓ | ✓ the samples fit is kept only if the batch's ltQC improve (needs ≥ 2 ltQC) | ✓ |
+| `loess`, `huber`, `spline`, `auto` with `basis=samples` | — (fit on the samples) | Works, but ignores the QC | Works, but ignores the QC | For batches with no usable QC | ✓ |
+| **Batch step** | | | | | |
+| `ruv_s` | QC: all sQC (one pool), the ltQC (a pool per batch) | ✓ | ✓ | ⚠ a batch without replicates has nothing to anchor it | ⚠ LoD/2 |
+| `pmp_qcrsc` | sQC | ✓ | ✗ the run stops | ⚠ batches below `DRIFT_MIN_QC_NONLINEAR` sQC stay raw | ✓ |
+| `batchcorr` | sQC | ✓ | ✗ the run stops | ✗ the run stops if a batch's QC fit fails | ⚠ LoD/2 |
+| `tiger` | sQC (one study-wide target) | ✓ `none:none:tiger` | ✗ the run stops | Batches without nonlinear QC support stay uncorrected | ⚠ LoD/2 |
+| `combat`, `limma` | Samples (batch means; ComBat also the spread) | ✓ | ✓ | ✓ | ✓ |
+| `waveica` | Samples (components linked to batch) | ✓ | ✓ | ✓ | ⚠ LoD/2 |
+| `serrf` | Samples (batch medians); drift from the sQC | ✓ | ✓ | ✗ needs ≥ 2 sQC in every batch, else the run stops | ⚠ LoD/2 |
 
 ### What to run
 
 Put these in `CORRECTION_METHODS`, always with `none:none:none` as the uncorrected reference, and compare them in `method_comparison.csv`. "Start with" is a sound default for that case, not a guaranteed winner.
 
-| Your data | Start with | Also compare | Don't use |
+| Your study | Start with | Also compare | Don't use |
 |---|---|---|---|
-| A, randomised | `auto:hybrid:combat` | `none:none:tiger`, `none:none:serrf`, `none:none:waveica` | — |
-| A, not randomised | `auto:hybrid:ruv_s` | `none:none:tiger`, `notame_spline:qc:ruv_s`, `none:none:pmp_qcrsc` | `combat`, `limma`, `waveica`, `serrf`, `basis=samples` |
-| B, randomised | `auto:hybrid:combat` | `auto:hybrid:ruv_s`, `none:none:waveica` | `tiger`, `pmp_qcrsc`, `batchcorr` (not allowed) |
-| B, not randomised | `auto:hybrid:ruv_s` | `notame_spline:qc:ruv_s` | The sample-based methods; `tiger`, `pmp_qcrsc`, `batchcorr` (not allowed) |
-| C, with A or B | The same as for A or B (they already use `basis=hybrid`) | — | `basis=qc`, `notame_spline` and `tiger` (QC-poor batches stay uncorrected); `serrf`, `batchcorr` (the run stops) |
+| One sQC pool, randomised | `auto:hybrid:combat` | `none:none:tiger`, `none:none:serrf`, `none:none:waveica` | — |
+| One sQC pool, not randomised | `auto:hybrid:ruv_s` | `none:none:tiger`, `notame_spline:qc:ruv_s`, `none:none:pmp_qcrsc` | `combat`, `limma`, `waveica`, `serrf`, `basis=samples` |
+| A pool per batch, randomised | `auto:hybrid:combat` | `auto:hybrid:ruv_s`, `none:none:waveica` | `tiger`, `pmp_qcrsc`, `batchcorr` (not allowed) |
+| A pool per batch, not randomised | `auto:hybrid:ruv_s` | `notame_spline:qc:ruv_s` | The sample-based methods; `tiger`, `pmp_qcrsc`, `batchcorr` (not allowed) |
+| Too few sQC in some batches | As above (those already use `basis=hybrid`) | — | `basis=qc`, `notame_spline` and `tiger` (those batches stay uncorrected); `serrf`, `batchcorr` (the run stops) |
+| ltQC in some batches, or none | As above | — | Score the recipes on held-out sQC: `QC_HOLDOUT_FOLDS=5` |
+| Many gaps | As above | `auto:hybrid:limma`, `none:none:pmp_qcrsc` (one sQC pool) | Weigh `ruv_s`, `waveica`, `serrf`, `tiger`, `batchcorr` with care (LoD/2 placeholders) |
 | One batch | `auto:hybrid:none` | `none:none:tiger`, `none:none:serrf`, `notame_spline:qc:none` | `combat`, `limma`, `ruv_s`, `waveica` (skipped: nothing to do) |
 
-If batches differ in biology **and** a batch has no usable QC, no method can tell its batch effect from its biology; consider leaving that batch out. The default, `none:none:none,notame_spline:qc:ruv_s`, is the original notame method: QC-anchored, for design A.
+If batches differ in biology **and** a batch has no usable QC, no method can tell its batch effect from its biology; consider leaving that batch out. The default, `none:none:none,notame_spline:qc:ruv_s`, is the original notame method: QC-anchored, for one sQC pool.
 
-**Reading the comparison.** Methods that fit on the sQC (`basis=qc`, `tiger`, `serrf`, `pmp_qcrsc`, `ruv_s`) make their own sQC metrics look good, so the comparison takes its QC columns from the ltQC. Without ltQC, set `QC_HOLDOUT_FOLDS=5` to take them from held-out sQC (see [Method comparison](#method-comparison)). A low `structure_kept` means a method changed the samples' structure within batches, which is a sign it removed biology. `tiger` and `serrf` learn from the sQC with random forests: they suit regular datasets with plenty of sQC per batch and few gaps.
+**Reading the comparison.** A low `structure_kept` means a method changed the samples' structure within batches, which is a sign it removed biology. `tiger` and `serrf` learn from the sQC with random forests: they suit regular datasets with plenty of sQC per batch and few gaps.
 
 ## Key parameters
 
@@ -472,7 +481,7 @@ If batches differ in biology **and** a batch has no usable QC, no method can tel
 | `QC_DETECTION_LIMIT` | `0.70` | Min detection rate in sQC (Broadhurst et al. 2018: > 70%). Gap-filled values count as detected |
 | `SAMPLE_DETECTION_LIMIT` | `0.20` | Min detection rate in biological samples |
 | `MIN_BATCH_DETECTION` | `2` | Min values (detected or gap-filled) a feature needs in every batch, so ComBat and limma can estimate every batch. With fewer, HarmonizR leaves that batch out for the feature and its values are imputed afterwards. A technical floor, not a quality filter. `0` = off |
-| `MIN_BATCH_DETECTION_FRAC` | `0` (off) | Min fraction of each batch's injections (QC included) a feature must be detected in. Mainly for `waveica`, where LoD/2 placeholders enter the fit |
+| `MIN_BATCH_DETECTION_FRAC` | `0` (off) | Min fraction of each batch's injections (QC included) a feature must be detected in. Mainly for the methods that fill gaps with LoD/2 placeholders before they fit (`ruv_s`, `waveica`, `serrf`, `tiger`, `batchcorr`) |
 | `MIN_BATCH_PASS_FRAC` | `1.0` | Share of batches that must pass `MIN_BATCH_DETECTION_FRAC`. With many batches use e.g. `0.9` |
 | `QC_RSD_FILTER` | off | Remove features whose robust sQC RSD exceeds this in ≥ 50% of batches, before correction, e.g. `0.80` |
 | **Output filters (after correction)** | | |
@@ -574,7 +583,7 @@ Every recipe gets a one-row QC summary, and all of them are collected (best firs
 | `RSD` | Median robust RSD (MAD / median) of the QC, per feature. Lower is better |
 | `D_ratio` | Median robust D-ratio: the QC's spread / the samples' spread, per feature. Lower is better |
 | `pct_RSD_lt_30` | % of features with QC RSD < 30%. Higher is better |
-| `qc_from` | Which QC the three columns above come from: the **ltQC** if the data has them, else **held-out sQC** (below), else the **sQC the recipes were fitted on**, which flatters the methods that follow the sQC closely. The same for every row of a run |
+| `qc_from` | Which QC the three columns above come from: **held-out sQC** if `QC_HOLDOUT_FOLDS` is on (below), else the **ltQC** if the data has them, else the **sQC the recipes were fitted on**, which flatters the methods that follow the sQC closely. The same for every row of a run |
 | `batch_R2` | Median R² of batch across the samples, per feature. Lower is better |
 | `drift` | Median \|Spearman correlation\| of the samples with injection order, per feature and batch. Lower is better |
 | `structure_kept` | Spearman correlation between corrected and raw within-batch sample-to-sample distances (log2, values observed in the raw data only): how much of the samples' structure within a batch is kept. Higher is better |
@@ -597,7 +606,7 @@ Recipes are ranked by `score`, else by `RSD`. Only values measured before imputa
 | `ltqc_used_in_selection` | `TRUE` if the recipe used ltQC to choose something: ComBat with `COMBAT_MEAN_ONLY`/`COMBAT_PAR_PRIOR=auto`, `basis=hybrid` validation of a samples fit, `drift=auto`'s samples tier, or a WaveICA search evaluated on ltQC. ltQC is never used to *fit* a correction, but when it's used to *select* one, that recipe's ltQC metrics (and `score`) are optimistic compared with recipes that never looked at ltQC. The log lists these recipes under the table |
 | `n_values_floored`, `n_values_reverted` | Values floored because a method produced non-positive output; features ComBat could not correct and reverted |
 
-**Held-out sQC check.** Without ltQC, the QC columns come from the sQC the recipes were fitted on. When you compare recipes on such data, turn on the held-out check: `QC_HOLDOUT_FOLDS=5` (in the GUI: box D on the design tab). The log reminds you when it would apply. The sQC are split into k groups, interleaved along the run within each batch. Each group in turn is relabelled as samples, so no step fits on it, the recipe is rerun, and the group's corrected values are kept. Every sQC is thus corrected by a fit that never saw it. The outputs still come from the fit on all sQC. It costs k extra fits per recipe (without RF imputation); each fit has 1/k fewer sQC, so a batch near `DRIFT_MIN_QC_NONLINEAR` may get a simpler fit in the check than in the output. Only with `QC_REFERENCE=QC`: with sQC pools made per batch, the ltQC are the held-out check. If the data has ltQC too, the QC columns still come from the ltQC; the held-out sQC are in `method_comparison_all.csv`.
+**Held-out sQC check.** Without ltQC, the QC columns come from the sQC the recipes were fitted on. When you compare recipes on such data, turn on the held-out check: `QC_HOLDOUT_FOLDS=5` (in the GUI: the box under the recipes, shown unless there is an ltQC in every batch). The log reminds you when it would apply. The sQC are split into k groups, interleaved along the run within each batch. Each group in turn is relabelled as samples, so no step fits on it, the recipe is rerun, and the group's corrected values are kept. Every sQC is thus corrected by a fit that never saw it. The outputs still come from the fit on all sQC. It costs k extra fits per recipe (without RF imputation); each fit has 1/k fewer sQC, so a batch near `DRIFT_MIN_QC_NONLINEAR` may get a simpler fit in the check than in the output. Only with `QC_REFERENCE=QC`: with sQC pools made per batch, the ltQC are the held-out check. If the data has ltQC too, the QC columns come from the held-out sQC, which cover every batch with sQC; the ltQC metrics are in `method_comparison_all.csv`.
 
 The `uncorrected` row is the data before correction **without** RF imputation, so it is not a like-for-like baseline. Include `none:none:none` in `CORRECTION_METHODS` (it is in the default) for an imputed-but-uncorrected reference.
 

@@ -76,7 +76,7 @@ WAVEICA_ALPHA | Batch correction | advanced | batch:waveica | list | WaveICA: al
 WAVEICA_T | Batch correction | main | batch:waveica | list | WaveICA: t values | A component with a batch p-value below this is removed (higher = more aggressive); a list = search
 WAVEICA_K | Batch correction | advanced | batch:waveica | list | WaveICA: K values | Number of components, a number or auto; a list = search
 WAVEICA_WF | Batch correction | advanced | batch:waveica | text | WaveICA: wavelet | Wavelet family
-QC_HOLDOUT_FOLDS | Run | main | all | number | Held-out sQC check: folds | With k folds, each recipe is refitted k more times, each time without 1/k of the sQC, and scored on the sQC it did not see: a fair comparison when the data has no ltQC. 0 = off. Design A or one batch only
+QC_HOLDOUT_FOLDS | Run | main | all | number | Held-out sQC check: folds | With k folds, each recipe is refitted k more times, each time without 1/k of the sQC, and scored on the sQC it did not see: a fair comparison when the data has no ltQC. 0 = off. Only with one sQC pool for the study (QC_REFERENCE=QC)
 NORMALIZATION | After correction and runtime | advanced | all | choice:none/pqn | Normalisation after correction | none or pqn
 SAVE_PRE_CORRECTION_PLOTS | After correction and runtime | advanced | all | bool | QC plots before correction | QC plots before correction (slow on large data)
 N_CORES | After correction and runtime | main | all | number | CPU cores | Worker processes; empty = all available minus one
@@ -111,9 +111,14 @@ settings_for <- function(recipes, input_type) {
   SETTINGS[vapply(strsplit(SETTINGS$applies, " "), function(a) any(a %in% tokens), logical(1)), ]
 }
 
+# Batch methods that fill gaps with LoD/2 placeholders before they fit
+# (README "Choosing methods"); combat, limma and pmp_qcrsc fit around gaps.
+PLACEHOLDER_METHODS <- c("ruv_s", "waveica", "serrf", "tiger", "batchcorr")
+
 # Why a recipe is a poor fit for this study; character(0) if it fits.
+# ltqc: "all" (in every batch), "some" or "none"; gaps: many missing values.
 recipe_cautions <- function(recipe, qc_reference = "QC", randomised = TRUE, incomplete = FALSE,
-                            one_batch = FALSE) {
+                            one_batch = FALSE, ltqc = "all", gaps = FALSE) {
   p <- parse_correction_method_spec(recipe)
   if (!is.list(p)) return(p)
   out <- character(0)
@@ -124,31 +129,42 @@ recipe_cautions <- function(recipe, qc_reference = "QC", randomised = TRUE, inco
   if (!randomised && p$basis == "samples")
     out <- c(out, "fits drift on the samples, so it needs a randomised run order")
   if (identical(qc_reference, "ltQC") && p$batch %in% c("tiger", "pmp_qcrsc", "batchcorr"))
-    out <- c(out, "lines batches up on the sQC, so it needs one sQC pool for the whole study (design A); the run stops with design B")
+    out <- c(out, "lines batches up on the sQC, so it needs one sQC pool for the whole study; with a new pool per batch the run stops")
   if (incomplete && (p$basis == "qc" || p$drift == "notame_spline" || p$batch %in% c("pmp_qcrsc", "tiger")))
     out <- c(out, "leaves batches without enough sQC uncorrected")
+  if (incomplete && p$basis == "hybrid" && ltqc != "all")
+    out <- c(out, "leaves a batch without enough sQC and without ltQC uncorrected: its samples fit can't be checked")
   if (incomplete && p$batch %in% c("serrf", "batchcorr"))
     out <- c(out, "stops the run if a batch lacks usable sQC")
   if (incomplete && p$batch == "ruv_s")
     out <- c(out, "a batch without QC replicates has nothing to anchor its batch effect")
+  if (identical(qc_reference, "ltQC") && ltqc == "some" && p$batch == "ruv_s")
+    out <- c(out, "a batch without ltQC has nothing to anchor it to the other batches")
+  if (gaps && p$batch %in% PLACEHOLDER_METHODS)
+    out <- c(out, "fills the gaps with half the feature's minimum before it fits, so with many gaps these placeholders shape the correction")
   out
 }
 
 # Recipes to start with and to compare. The comparison list drops recipes
-# with cautions for this study. With one batch only drift matters.
-recipe_advice <- function(qc_reference = "QC", randomised = TRUE, incomplete = FALSE, one_batch = FALSE) {
-  design <- if (identical(qc_reference, "ltQC")) "B" else "A"
+# with cautions for this study. With one batch only drift matters. With many
+# gaps, recipes that fit around them are added (and dropped again where they
+# don't fit the study).
+recipe_advice <- function(qc_reference = "QC", randomised = TRUE, incomplete = FALSE, one_batch = FALSE,
+                          ltqc = "all", gaps = FALSE) {
+  pool <- if (identical(qc_reference, "ltQC")) "per_batch" else "one"
   advice <- if (one_batch) list(start = "auto:hybrid:none",
                                 compare = c("none:none:tiger", "none:none:serrf", "notame_spline:qc:none"))
-  else switch(paste(design, randomised),
-    "A TRUE"  = list(start = "auto:hybrid:combat",
-                     compare = c("none:none:tiger", "none:none:serrf", "none:none:waveica")),
-    "A FALSE" = list(start = "auto:hybrid:ruv_s",
-                     compare = c("none:none:tiger", "notame_spline:qc:ruv_s", "none:none:pmp_qcrsc")),
-    "B TRUE"  = list(start = "auto:hybrid:combat",
-                     compare = c("auto:hybrid:ruv_s", "none:none:waveica")),
-    "B FALSE" = list(start = "auto:hybrid:ruv_s", compare = "notame_spline:qc:ruv_s"))
-  advice$compare <- Filter(function(r) length(recipe_cautions(r, qc_reference, randomised, incomplete, one_batch)) == 0,
-                           advice$compare)
+  else switch(paste(pool, randomised),
+    "one TRUE"        = list(start = "auto:hybrid:combat",
+                             compare = c("none:none:tiger", "none:none:serrf", "none:none:waveica")),
+    "one FALSE"       = list(start = "auto:hybrid:ruv_s",
+                             compare = c("none:none:tiger", "notame_spline:qc:ruv_s", "none:none:pmp_qcrsc")),
+    "per_batch TRUE"  = list(start = "auto:hybrid:combat",
+                             compare = c("auto:hybrid:ruv_s", "none:none:waveica")),
+    "per_batch FALSE" = list(start = "auto:hybrid:ruv_s", compare = "notame_spline:qc:ruv_s"))
+  if (gaps) advice$compare <- unique(c(advice$compare, "auto:hybrid:limma", "none:none:pmp_qcrsc"))
+  advice$compare <- Filter(function(r) length(recipe_cautions(r, qc_reference, randomised, incomplete, one_batch,
+                                                              ltqc, gaps)) == 0,
+                           setdiff(advice$compare, advice$start))
   advice
 }

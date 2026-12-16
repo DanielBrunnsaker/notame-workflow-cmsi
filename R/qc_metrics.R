@@ -916,7 +916,7 @@ add_batch_qc_metrics <- function(se, dratio = FALSE, mask = NULL, min_det_frac =
 COMPARISON_LEGEND <- paste(
   "RSD: median robust RSD (MAD/median) of the QC per feature; D_ratio: QC spread / sample spread",
   "(both lower is better); pct_RSD_lt_30: % of features with RSD < 30% (higher is better).",
-  "qc_from says which QC these come from: the ltQC, else held-out sQC (QC_HOLDOUT_FOLDS),",
+  "qc_from says which QC these come from: held-out sQC if QC_HOLDOUT_FOLDS is on, else the ltQC,",
   "else the sQC the recipes were fitted on, which flatters the methods that follow the sQC closely.",
   "batch_R2: median R2 of batch across the samples; drift: median |correlation| of the samples",
   "with injection order (both lower is better). structure_kept: how well the samples' within-batch",
@@ -925,13 +925,15 @@ COMPARISON_LEGEND <- paste(
   "Every metric for every QC group: method_comparison_all.csv.")
 
 # Which QC group the comparison's RSD, D-ratio and % columns come from: the
-# first that some corrected recipe has, in order of independence.
+# first that some corrected recipe has. Held-out sQC come first because they
+# are asked for (QC_HOLDOUT_FOLDS), and cover every batch with sQC, where ltQC
+# may be in some batches only.
 comparison_qc_source <- function(rest) {
   has <- function(col) col %in% colnames(rest) && any(!is.na(rest[[col]]))
-  if (has("ltqc_median_RSD_r"))
-    list(from = "ltQC", cols = c("ltqc_median_RSD_r", "ltqc_median_D_ratio", "ltqc_pct_RSD_lt_30"))
-  else if (has("heldout_qc_RSD_r"))
+  if (has("heldout_qc_RSD_r"))
     list(from = "held-out sQC", cols = c("heldout_qc_RSD_r", "heldout_qc_D_ratio_r", "heldout_pct_RSD_lt_30"))
+  else if (has("ltqc_median_RSD_r"))
+    list(from = "ltQC", cols = c("ltqc_median_RSD_r", "ltqc_median_D_ratio", "ltqc_pct_RSD_lt_30"))
   else list(from = "sQC (fitted on)", cols = c("median_RSD_r", "median_D_ratio_r", "pct_RSD_lt_30"))
 }
 
