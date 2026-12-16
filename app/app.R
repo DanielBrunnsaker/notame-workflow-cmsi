@@ -164,12 +164,17 @@ ui <- page_navbar(
       selectInput("POLARITY", field_label(row_of("POLARITY")), c("POS", "NEG")))),
 
   nav_panel("2. Study design and recipes",
-    radioButtons("qc_reference", "How are the QC set up?",
-                 c("A. One sQC pool, the same in every batch" = "QC",
-                   "B. An sQC pool made per batch, plus an ltQC in every batch" = "ltQC")),
+    radioButtons("batches", "How many batches?", c("Several" = "several", "One" = "one"), inline = TRUE),
+    conditionalPanel("input.batches == 'several'",
+      radioButtons("qc_reference", "How are the QC set up?",
+                   c("A. One sQC pool, the same in every batch" = "QC",
+                     "B. An sQC pool made per batch, plus an ltQC in every batch" = "ltQC"))),
     checkboxInput("incomplete", "C. Some batches have too few sQC, sQC that stop early, or no ltQC"),
     radioButtons("randomised", "Were the samples randomised over batches and run order?",
                  c("Yes" = "TRUE", "No: batches differ in biology (site, time point, group)" = "FALSE")),
+    conditionalPanel("input.batches == 'one' || input.qc_reference == 'QC'",
+      checkboxInput("heldout", paste("D. No ltQC: compare the recipes on held-out sQC. Each recipe is refitted",
+                                     "5 more times, each time without a fifth of the sQC, and scored on those"))),
     hr(),
     uiOutput("recipe_choices"),
     layout_columns(col_widths = c(3, 3, 3, 3),
@@ -206,7 +211,9 @@ ui <- page_navbar(
 
 server <- function(input, output, session) {
   randomised <- reactive(identical(input$randomised, "TRUE"))
-  advice     <- reactive(recipe_advice(input$qc_reference, randomised(), isTRUE(input$incomplete)))
+  one_batch  <- reactive(identical(input$batches, "one"))
+  qc_ref     <- reactive(if (one_batch()) "QC" else input$qc_reference)  # one batch: one sQC pool
+  advice     <- reactive(recipe_advice(qc_ref(), randomised(), isTRUE(input$incomplete), one_batch()))
   custom     <- reactiveVal(character(0))
   recipes    <- reactive(input$recipes %||% character(0))
 
@@ -245,9 +252,11 @@ server <- function(input, output, session) {
                        choiceNames = labels, choiceValues = choices, selected = picked)
   })
   # Design B: no methods that line batches up on the sQC (design_problems()).
-  observeEvent(input$qc_reference, {
-    b <- identical(input$qc_reference, "ltQC")
-    updateSelectInput(session, "new_batch", choices = setdiff(VALID_BATCH_METHODS, if (b) c("tiger", "pmp_qcrsc", "batchcorr")))
+  # One batch: none that only act between batches.
+  observe({
+    drop <- c(if (identical(qc_ref(), "ltQC")) c("tiger", "pmp_qcrsc", "batchcorr"),
+              if (one_batch()) BETWEEN_BATCH_METHODS)
+    updateSelectInput(session, "new_batch", choices = setdiff(VALID_BATCH_METHODS, drop))
   })
   observeEvent(input$add_recipe, {
     r <- paste(input$new_drift, input$new_basis, input$new_batch, sep = ":")
@@ -257,7 +266,7 @@ server <- function(input, output, session) {
   })
   output$recipe_warnings <- renderUI({
     notes <- unlist(lapply(recipes(), function(r) {
-      why <- recipe_cautions(r, input$qc_reference, randomised(), isTRUE(input$incomplete))
+      why <- recipe_cautions(r, qc_ref(), randomised(), isTRUE(input$incomplete), one_batch())
       if (length(why)) paste0(r, ": ", why)
     }))
     if (length(notes)) div(class = "alert alert-warning",
@@ -289,8 +298,9 @@ server <- function(input, output, session) {
   # 4. Config: required settings, then every listed setting that was changed
   config <- reactive({
     cfg <- list(PROJECT_FOLDER = input$PROJECT_FOLDER, COLUMN = input$COLUMN, POLARITY = input$POLARITY,
-                QC_REFERENCE = input$qc_reference,
+                QC_REFERENCE = qc_ref(),
                 CORRECTION_METHODS = paste(recipes(), collapse = ","))
+    if (isTRUE(input$heldout) && qc_ref() == "QC") cfg$QC_HOLDOUT_FOLDS <- "5"
     for (k in c(data_rows()$name, shown()$name)) {
       v <- trimws(input[[paste0("set_", k)]] %||% "")
       if (nzchar(v)) cfg[[k]] <- v
@@ -304,12 +314,14 @@ server <- function(input, output, session) {
     missing <- need[!nzchar(vapply(need, function(k) trimws(cfg[[k]] %||% ""), ""))]
     c(if (length(missing)) paste("Missing:", paste0(SETTINGS$label[match(missing, SETTINGS$name)], " (", missing, ")", collapse = ", ")),
       if (length(recipes()) == 0) "Pick at least one recipe",
-      design_problems(recipes(), input$qc_reference))
+      design_problems(recipes(), qc_ref()))
   })
   yaml_text <- reactive({
     paste0("# Written by the notame workflow GUI, ", format(Sys.time(), "%Y-%m-%d %H:%M"), "\n",
-           "# Design: ", if (input$qc_reference == "ltQC") "B (sQC pool per batch + ltQC)" else "A (one sQC pool)",
+           "# Design: ", if (one_batch()) "one batch" else if (qc_ref() == "ltQC") "B (sQC pool per batch + ltQC)"
+                         else "A (one sQC pool)",
            if (isTRUE(input$incomplete)) ", incomplete QC (C)" else "",
+           if (isTRUE(input$heldout) && qc_ref() == "QC") ", no ltQC: held-out sQC (D)" else "",
            "; samples randomised: ", if (randomised()) "yes" else "no", "\n",
            yaml::as.yaml(config()))
   })

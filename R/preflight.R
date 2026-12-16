@@ -99,7 +99,7 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
                                   save_pre_correction_plots,
                                   force_reconvert = FALSE, drift_hybrid_validate = TRUE,
                                   n_cores = 1L, seed = 42L, impute_ntree = 100L, impute_maxiter = 10L,
-                                  config_file = "", raw_sample_type_rules = NULL) {
+                                  qc_holdout_folds = 0L, config_file = "", raw_sample_type_rules = NULL) {
   problems <- character(0)
 
   # Config file
@@ -269,6 +269,11 @@ run_preflight_checks <- function(input_mode, in_xlsx, in_feature_table, in_sampl
   problems <- check_numeric(problems, "SEED",    seed)
   problems <- check_numeric(problems, "IMPUTE_NTREE",   impute_ntree,   min = 1)
   problems <- check_numeric(problems, "IMPUTE_MAXITER", impute_maxiter, min = 1)
+  if (is.na(qc_holdout_folds) || qc_holdout_folds < 0 || qc_holdout_folds == 1)
+    problems <- c(problems, "QC_HOLDOUT_FOLDS must be 0 (off) or at least 2")
+  if (isTRUE(qc_holdout_folds > 0) && identical(qc_reference, "ltQC"))
+    problems <- c(problems, paste0("QC_HOLDOUT_FOLDS needs QC_REFERENCE=QC: with sQC pools made per batch, ",
+                                   "held-out sQC can't be compared across batches. The ltQC are the held-out check there"))
 
   if (length(problems) > 0) {
     stop("Preflight checks failed (", length(problems), "):\n  - ",

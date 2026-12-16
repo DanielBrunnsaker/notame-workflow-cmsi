@@ -35,8 +35,8 @@ BATCH_MISSING_MAD_K | Sample and batch removal | advanced | all | number | Batch
 MAX_BATCH_REMOVED_FRAC | Sample and batch removal | advanced | all | number | Max share of a batch removed | Flag a batch that lost more than this fraction of its injections (1 = off)
 MIN_BATCH_SAMPLES | Sample and batch removal | advanced | all | number | Min samples left in a batch | Flag a batch with fewer biological samples left (0 = off)
 BATCH_QC_REMOVE | Sample and batch removal | main | all | bool | Remove flagged batches | TRUE removes flagged batches; FALSE only reports them
-BLANK_RATIO | Feature filters | advanced | all | number | Blank filter ratio | Remove features with mean(Sample) <= ratio x mean(solvent blank); empty = off
-LOW_INT_FILTER | Feature filters | advanced | all | number | Min median sQC intensity | Remove features whose median measured sQC intensity is below this, e.g. the minimum peak height used in peak picking; empty = off
+BLANK_RATIO | Feature filters | main | all | number | Blank filter ratio | Remove features with mean(Sample) <= ratio x mean(solvent blank); empty = off
+LOW_INT_FILTER | Feature filters | main | all | number | Min median sQC intensity | Remove features whose median measured sQC intensity is below this, e.g. the minimum peak height used in peak picking; empty = off
 QC_DETECTION_LIMIT | Feature filters | advanced | all | number | Min detection rate in sQC | Min detection rate in sQC (Broadhurst: > 70%)
 SAMPLE_DETECTION_LIMIT | Feature filters | advanced | all | number | Min detection rate in samples | Min detection rate in biological samples
 MIN_BATCH_DETECTION | Feature filters | advanced | all | number | Min values in every batch | Min values a feature needs in every batch (0 = off)
@@ -76,6 +76,7 @@ WAVEICA_ALPHA | Batch correction | advanced | batch:waveica | list | WaveICA: al
 WAVEICA_T | Batch correction | main | batch:waveica | list | WaveICA: t values | A component with a batch p-value below this is removed (higher = more aggressive); a list = search
 WAVEICA_K | Batch correction | advanced | batch:waveica | list | WaveICA: K values | Number of components, a number or auto; a list = search
 WAVEICA_WF | Batch correction | advanced | batch:waveica | text | WaveICA: wavelet | Wavelet family
+QC_HOLDOUT_FOLDS | Run | main | all | number | Held-out sQC check: folds | With k folds, each recipe is refitted k more times, each time without 1/k of the sQC, and scored on the sQC it did not see: a fair comparison when the data has no ltQC. 0 = off. Design A or one batch only
 NORMALIZATION | After correction and runtime | advanced | all | choice:none/pqn | Normalisation after correction | none or pqn
 SAVE_PRE_CORRECTION_PLOTS | After correction and runtime | advanced | all | bool | QC plots before correction | QC plots before correction (slow on large data)
 N_CORES | After correction and runtime | main | all | number | CPU cores | Worker processes; empty = all available minus one
@@ -111,11 +112,14 @@ settings_for <- function(recipes, input_type) {
 }
 
 # Why a recipe is a poor fit for this study; character(0) if it fits.
-recipe_cautions <- function(recipe, qc_reference = "QC", randomised = TRUE, incomplete = FALSE) {
+recipe_cautions <- function(recipe, qc_reference = "QC", randomised = TRUE, incomplete = FALSE,
+                            one_batch = FALSE) {
   p <- parse_correction_method_spec(recipe)
   if (!is.list(p)) return(p)
   out <- character(0)
-  if (!randomised && p$batch %in% c("combat", "limma", "waveica", "serrf"))
+  if (one_batch && p$batch %in% BETWEEN_BATCH_METHODS)
+    out <- c(out, "only acts between batches, so with one batch it is skipped and the recipe repeats its drift step")
+  if (!randomised && !one_batch && p$batch %in% c("combat", "limma", "waveica", "serrf"))
     out <- c(out, "lines batches up on the samples, so it also removes biology that differs between batches")
   if (!randomised && p$basis == "samples")
     out <- c(out, "fits drift on the samples, so it needs a randomised run order")
@@ -131,10 +135,12 @@ recipe_cautions <- function(recipe, qc_reference = "QC", randomised = TRUE, inco
 }
 
 # Recipes to start with and to compare. The comparison list drops recipes
-# with cautions for this study.
-recipe_advice <- function(qc_reference = "QC", randomised = TRUE, incomplete = FALSE) {
+# with cautions for this study. With one batch only drift matters.
+recipe_advice <- function(qc_reference = "QC", randomised = TRUE, incomplete = FALSE, one_batch = FALSE) {
   design <- if (identical(qc_reference, "ltQC")) "B" else "A"
-  advice <- switch(paste(design, randomised),
+  advice <- if (one_batch) list(start = "auto:hybrid:none",
+                                compare = c("none:none:tiger", "none:none:serrf", "notame_spline:qc:none"))
+  else switch(paste(design, randomised),
     "A TRUE"  = list(start = "auto:hybrid:combat",
                      compare = c("none:none:tiger", "none:none:serrf", "none:none:waveica")),
     "A FALSE" = list(start = "auto:hybrid:ruv_s",
@@ -142,7 +148,7 @@ recipe_advice <- function(qc_reference = "QC", randomised = TRUE, incomplete = F
     "B TRUE"  = list(start = "auto:hybrid:combat",
                      compare = c("auto:hybrid:ruv_s", "none:none:waveica")),
     "B FALSE" = list(start = "auto:hybrid:ruv_s", compare = "notame_spline:qc:ruv_s"))
-  advice$compare <- Filter(function(r) length(recipe_cautions(r, qc_reference, randomised, incomplete)) == 0,
+  advice$compare <- Filter(function(r) length(recipe_cautions(r, qc_reference, randomised, incomplete, one_batch)) == 0,
                            advice$compare)
   advice
 }

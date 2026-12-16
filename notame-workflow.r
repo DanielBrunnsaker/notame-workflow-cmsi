@@ -159,6 +159,11 @@ Output
   RSD_THRESHOLD           QC RSD cutoff for the _rsdXX / _batchrsdXX files [0.30]
   D_RATIO_THRESHOLD       D-ratio cutoff for the same files (0 = off)      [0.50]
   QC_REFERENCE            QC | ltQC (ltQC if sQC pools are made per batch) [QC]
+  QC_HOLDOUT_FOLDS        Held-out sQC check for method_comparison.csv:
+                          each recipe is refitted k times, each time
+                          without 1/k of the sQC, and scored on those
+                          (k extra fits per recipe; for data without
+                          ltQC, QC_REFERENCE=QC only; e.g. 5; 0 = off)     [0]
   SAVE_PRE_CORRECTION_PLOTS                                                [TRUE]
 
 Runtime
@@ -299,6 +304,7 @@ N_CORES                    <- suppressWarnings(resolve_n_cores(N_CORES_ENV))
 SEED                       <- suppressWarnings(as.integer(get_env("SEED", "42")))
 IMPUTE_NTREE               <- suppressWarnings(as.integer(get_env("IMPUTE_NTREE", "100")))
 IMPUTE_MAXITER             <- suppressWarnings(as.integer(get_env("IMPUTE_MAXITER", "10")))
+QC_HOLDOUT_FOLDS           <- suppressWarnings(as.integer(get_env("QC_HOLDOUT_FOLDS", "0")))
 
 # ─────────────────────────────────────────────────────────────────────────────
 # PREFLIGHT CHECKS
@@ -336,7 +342,7 @@ run_preflight_checks(
   save_pre_correction_plots = SAVE_PRE_CORRECTION_PLOTS,
   force_reconvert = FORCE_RECONVERT, drift_hybrid_validate = DRIFT_HYBRID_VALIDATE,
   n_cores = N_CORES, seed = SEED, impute_ntree = IMPUTE_NTREE, impute_maxiter = IMPUTE_MAXITER,
-  config_file = config_file, raw_sample_type_rules = config$sample_type_rules
+  qc_holdout_folds = QC_HOLDOUT_FOLDS, config_file = config_file, raw_sample_type_rules = config$sample_type_rules
 )
 
 # Several steps are random (RF imputation, SERRF, ICA, PERMANOVA permutations).
@@ -850,11 +856,23 @@ if (QC_REFERENCE == "ltQC") {
                   sum(is_lt), length(unique(colData(data)$Batch[is_lt])), length(unique(colData(data)$Batch))))
 }
 
-# Uncorrected baseline QC metrics
-tryCatch(
-  save_correction_summary(assess_quality(clamp_nonpositive(data, "(uncorrected)")), method = "uncorrected",
-                          interdir = interdir, raw_ref = raw_ref, n_floored = count_nonpositive(data)),
-  error = function(e) message("WARNING: uncorrected baseline metrics failed: ", conditionMessage(e)))
+# One batch: methods that only act between batches are skipped (README
+# "Choosing methods"), so those recipes repeat their drift step alone.
+if (length(unique(colData(data)$Batch)) == 1) {
+  idle <- Filter(function(m) parse_correction_method_spec(m)$batch %in% BETWEEN_BATCH_METHODS, CORRECTION_METHODS)
+  if (length(idle))
+    message("NOTE: the data has one batch, so the batch step of ", paste(idle, collapse = ", "),
+            " is skipped: each gives what its drift step alone gives")
+}
+
+# Uncorrected baseline QC metrics. Nothing is fitted, so its held-out sQC
+# are its own sQC.
+tryCatch({
+  base <- assess_quality(clamp_nonpositive(data, "(uncorrected)"))
+  save_correction_summary(base, method = "uncorrected", interdir = interdir, raw_ref = raw_ref,
+                          n_floored = count_nonpositive(data),
+                          heldout = if (QC_HOLDOUT_FOLDS > 0) heldout_qc_scores(base, mask = !is.na(assay(data, 1))))
+}, error = function(e) message("WARNING: uncorrected baseline metrics failed: ", conditionMessage(e)))
 
 write.csv(as.data.frame(colData(data)), file.path(output_dir, "sample_metadata.csv"), row.names = FALSE)
 
@@ -929,6 +947,14 @@ for (method in CORRECTION_METHODS) {
     n_floored <- count_nonpositive(combined)
     combined  <- clamp_nonpositive(combined, paste0("(", method, ")"))
 
+    # Before PQN, so the held-out sQC and the samples are on the same scale.
+    heldout <- if (QC_HOLDOUT_FOLDS > 0) {
+      message("==> Held-out sQC check: refitting ", QC_HOLDOUT_FOLDS, " times, each without 1/",
+              QC_HOLDOUT_FOLDS, " of the sQC")
+      tryCatch(heldout_qc_scores(combined, heldout_qc_values(data, spec, params, QC_HOLDOUT_FOLDS, SEED), obs_mask),
+               error = function(e) { message("WARNING: held-out sQC check failed: ", conditionMessage(e)); NULL })
+    }
+
     # drift=auto: one row per batch x candidate (scores, which was selected).
     if (!is.null(result$drift_log)) {
       write.csv(result$drift_log, file.path(method_out, "auto_drift_selection.csv"), row.names = FALSE)
@@ -972,7 +998,8 @@ for (method in CORRECTION_METHODS) {
     save_correction_summary(combined, method = method, interdir = interdir, obs_mask = obs_mask, raw_ref = raw_ref,
                             n_floored = n_floored, n_reverted = n_reverted,
                             ltqc_used_in_selection = ltqc_used_in_selection(spec, params,
-                                                                            as.data.frame(colData(data))))
+                                                                            as.data.frame(colData(data))),
+                            heldout = heldout)
     # Same rule as the QC metrics: values missing before imputation don't count.
     se_obs <- combined
     assay(se_obs, 1, withDimnames = FALSE)[!obs_mask] <- NA

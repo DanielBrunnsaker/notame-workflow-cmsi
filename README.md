@@ -83,7 +83,7 @@ Output folders are namespaced by `{COLUMN}_{POLARITY}` (e.g. `RP_POS`, `HILIC_NE
 A Shiny app sets up a run, starts it and shows how far it has got. It has four tabs:
 
 1. **Data**: the input type, the input files and the output folder (pick them with Browse, or type a path), column and polarity.
-2. **Study design and recipes**: the two questions from [Choosing methods](#choosing-methods). The app suggests recipes for your answers and warns about recipes that don't fit your study.
+2. **Study design and recipes**: one batch or several, then the two questions from [Choosing methods](#choosing-methods), and whether to compare the recipes on held-out sQC (for data without ltQC). The app suggests recipes for your answers and warns about recipes that don't fit your study.
 3. **Settings**: only the settings that apply to your input and recipes, grouped by step, each showing its default. Advanced settings are hidden until you turn on *Show advanced settings*. Leave a field as it is to use the default.
 4. **Save and run**: a table of your choices and the `config.yaml` they make, then *Save* or *Save and run*. The app writes `config.yaml` to the output folder, and the pipeline reads it; anything not in it uses the default. While the pipeline runs, a flowchart shows its steps (for each recipe: drift, batch, imputation, output), the current step and the end of the log. When it has finished, a link opens the report.
 
@@ -376,7 +376,7 @@ samples where the feature was detected) as a percentage of the samples.
 
 ## Choosing methods
 
-Two questions decide which recipes fit your data: how the QC are set up, and whether the samples were randomised. The table at the end of this section says what to run.
+Two questions decide which recipes fit your data: how the QC are set up, and whether the samples were randomised. With [one batch](#one-batch) only drift matters. The table at the end of this section says what to run.
 
 ### 1. How are the QC set up?
 
@@ -418,6 +418,10 @@ Most batch methods line batches up on the samples themselves: they make every ba
 | `waveica` | Samples (components linked to batch) | ✓ | ✓ | ✓ |
 | `serrf` | Samples (batch medians); drift from the sQC | ✓ | ✓ | ✗ needs ≥ 2 sQC in every batch, else the run stops |
 
+### One batch
+
+With one batch there is nothing to line up between batches, so only drift correction matters. `combat`, `limma`, `ruv_s` and `waveica` act only between batches: with one batch they are skipped, and the recipe gives what its drift step alone gives (`auto:hybrid:combat` = `auto:hybrid:none`, `none:none:waveica` = `none:none:none`). The log says so at the start. `tiger`, `serrf`, `pmp_qcrsc` and `batchcorr` still correct drift. Use `QC_REFERENCE=QC` (an ltQC, if you have one, is still scored as a held-out QC).
+
 ### What to run
 
 Put these in `CORRECTION_METHODS`, always with `none:none:none` as the uncorrected reference, and compare them in `method_comparison.csv`. "Start with" is a sound default for that case, not a guaranteed winner.
@@ -429,10 +433,11 @@ Put these in `CORRECTION_METHODS`, always with `none:none:none` as the uncorrect
 | B, randomised | `auto:hybrid:combat` | `auto:hybrid:ruv_s`, `none:none:waveica` | `tiger`, `pmp_qcrsc`, `batchcorr` (not allowed) |
 | B, not randomised | `auto:hybrid:ruv_s` | `notame_spline:qc:ruv_s` | The sample-based methods; `tiger`, `pmp_qcrsc`, `batchcorr` (not allowed) |
 | C, with A or B | The same as for A or B (they already use `basis=hybrid`) | — | `basis=qc`, `notame_spline` and `tiger` (QC-poor batches stay uncorrected); `serrf`, `batchcorr` (the run stops) |
+| One batch | `auto:hybrid:none` | `none:none:tiger`, `none:none:serrf`, `notame_spline:qc:none` | `combat`, `limma`, `ruv_s`, `waveica` (skipped: nothing to do) |
 
 If batches differ in biology **and** a batch has no usable QC, no method can tell its batch effect from its biology; consider leaving that batch out. The default, `none:none:none,notame_spline:qc:ruv_s`, is the original notame method: QC-anchored, for design A.
 
-**Reading the comparison.** Methods that fit on the sQC (`basis=qc`, `tiger`, `serrf`, `pmp_qcrsc`, `ruv_s`) make their own sQC metrics look good, so judge them on the ltQC and sample columns (see [Method comparison](#method-comparison)). A low `within_batch_dist_r` means a method changed the samples' structure within batches, which is a sign it removed biology. `tiger` and `serrf` learn from the sQC with random forests: they suit regular datasets with plenty of sQC per batch and few gaps.
+**Reading the comparison.** Methods that fit on the sQC (`basis=qc`, `tiger`, `serrf`, `pmp_qcrsc`, `ruv_s`) make their own sQC metrics look good, so the comparison takes its QC columns from the ltQC. Without ltQC, set `QC_HOLDOUT_FOLDS=5` to take them from held-out sQC (see [Method comparison](#method-comparison)). A low `structure_kept` means a method changed the samples' structure within batches, which is a sign it removed biology. `tiger` and `serrf` learn from the sQC with random forests: they suit regular datasets with plenty of sQC per batch and few gaps.
 
 ## Key parameters
 
@@ -451,6 +456,7 @@ If batches differ in biology **and** a batch has no usable QC, no method can tel
 | `FORCE_RECONVERT` | `FALSE` | Re-run the conversion even if a cached result exists |
 | `CORRECTION_METHODS` | `none:none:none,notame_spline:qc:ruv_s` | Comma-separated `drift:basis:batch` recipes, see [Choosing methods](#choosing-methods) and [Correction methods](#correction-methods) |
 | `QC_REFERENCE` | `QC` | `QC`: one sQC pool for the whole study. `ltQC`: sQC pools made per batch, with the ltQC as the reference across batches. See [Choosing methods](#choosing-methods) |
+| `QC_HOLDOUT_FOLDS` | `0` (off) | Held-out sQC check for data without ltQC: each recipe is refitted this many more times (e.g. 5), see [Method comparison](#method-comparison). `QC_REFERENCE=QC` only |
 | **Sample and batch removal** | | |
 | `MIN_QC_SAMPLE_DETECTION` | `0.20` | Remove a QC/ltQC with fewer than this fraction of features detected (empty or failed injection). Detected peaks only, with `IN_DETECTED_TABLE` |
 | `MIN_SAMPLE_DETECTION` | `0.10` | The same floor for biological samples. Not an outlier test. `0` = off |
@@ -561,18 +567,37 @@ A broad first scan for `waveica` on a new dataset (80 combinations), to narrow d
 
 ## Method comparison
 
-Every recipe gets a one-row QC summary, and all of them are collected (best first) in `method_comparison.csv` and in `report.html`. The main columns:
+Every recipe gets a one-row QC summary, and all of them are collected (best first) in `method_comparison.csv` and in `report.html`, one column per kind of metric:
 
 | Column | Meaning (direction) |
 |---|---|
-| `ltqc_median_RSD_r`, `ltqc_median_D_ratio`, `ltqc_dist_ratio` | Spread of long-term QC samples (alone, relative to biological samples per feature, and in PCA space). Lower is better. All PCA-based checks in the pipeline (`ltqc_dist_ratio`, the WaveICA `dist_ratio` guard, the QC outlier check) use log2 intensities scaled to unit variance per feature, on the imputed matrix |
-| `median_RSD_r`, `median_D_ratio_r` | The same for pooled QC. Several methods fit on QC, so these are partly circular |
-| `within_batch_dist_r` | Spearman correlation between corrected and raw within-batch sample-to-sample distances (log2 values, cells observed in the raw data only). How much biological structure within a batch is preserved. Higher is better |
-| `remaining_batch_r2`, `remaining_drift_r`, `sample_remaining_drift_r` | Remaining batch effect (R² of batch) and remaining drift (|correlation| with injection order, in QC and in samples). Lower is better |
-| `qc_permanova_*`, `ltqc_permanova_*` | Whether QC / ltQC still cluster by batch (PERMANOVA R², p; PERMDISP p). Batches with only one QC / ltQC are left out of the test |
-| `composite_score` | Geometric mean of (1 − `ltqc_permanova_r2`), (1 − `sample_remaining_drift_r`) and `within_batch_dist_r`. Used for the ranking. Higher is better |
-| `ltqc_used_in_selection` | `TRUE` if the recipe used ltQC to choose something: ComBat with `COMBAT_MEAN_ONLY`/`COMBAT_PAR_PRIOR=auto`, `basis=hybrid` validation of a samples fit, `drift=auto`'s samples tier, or a WaveICA search evaluated on ltQC. ltQC is never used to *fit* a correction, but when it's used to *select* one, that recipe's ltQC metrics (and `composite_score`) are optimistic compared with recipes that never looked at ltQC. Compare such rows with that in mind |
+| `RSD` | Median robust RSD (MAD / median) of the QC, per feature. Lower is better |
+| `D_ratio` | Median robust D-ratio: the QC's spread / the samples' spread, per feature. Lower is better |
+| `pct_RSD_lt_30` | % of features with QC RSD < 30%. Higher is better |
+| `qc_from` | Which QC the three columns above come from: the **ltQC** if the data has them, else **held-out sQC** (below), else the **sQC the recipes were fitted on**, which flatters the methods that follow the sQC closely. The same for every row of a run |
+| `batch_R2` | Median R² of batch across the samples, per feature. Lower is better |
+| `drift` | Median \|Spearman correlation\| of the samples with injection order, per feature and batch. Lower is better |
+| `structure_kept` | Spearman correlation between corrected and raw within-batch sample-to-sample distances (log2, values observed in the raw data only): how much of the samples' structure within a batch is kept. Higher is better |
+| `score` | Geometric mean of (1 − ltQC PERMANOVA R² of batch), (1 − `drift`) and `structure_kept`. Higher is better. Needs ltQC in ≥ 2 batches |
+
+Recipes are ranked by `score`, else by `RSD`. Only values measured before imputation count towards the QC columns, and a feature needs ≥ 2 and ≥ 50% of its QC values present.
+
+`method_comparison_all.csv` has every metric for every QC group, in the same order:
+
+| Column | Meaning (direction) |
+|---|---|
+| `ltqc_median_RSD_r`, `ltqc_median_D_ratio`, `ltqc_pct_RSD_lt_30`, `ltqc_dist_ratio` | The ltQC: as above, plus their spread relative to the samples in PCA space. All PCA-based checks in the pipeline (`ltqc_dist_ratio`, the WaveICA `dist_ratio` guard, the QC outlier check) use log2 intensities scaled to unit variance per feature, on the imputed matrix |
+| `heldout_qc_RSD_r`, `heldout_qc_D_ratio_r`, `heldout_pct_RSD_lt_30` | The held-out sQC |
+| `median_RSD_r`, `median_D_ratio_r`, `pct_RSD_lt_30` | The sQC the recipes were fitted on |
+| `remaining_batch_r2`, `sample_remaining_drift_r`, `within_batch_dist_r`, `composite_score` | `batch_R2`, `drift`, `structure_kept` and `score` above |
+| `remaining_drift_r` | `drift` in the sQC (partly circular) |
+| `qc_permanova_*`, `ltqc_permanova_*` | Whether sQC / ltQC still cluster by batch (PERMANOVA R², p; PERMDISP p). Batches with only one QC / ltQC are left out of the test |
+| `*_median_correlation` | Median correlation between the injections of a group (sQC, ltQC, samples) |
+| `median_sample_MAD` | Median spread of the samples, per feature |
+| `ltqc_used_in_selection` | `TRUE` if the recipe used ltQC to choose something: ComBat with `COMBAT_MEAN_ONLY`/`COMBAT_PAR_PRIOR=auto`, `basis=hybrid` validation of a samples fit, `drift=auto`'s samples tier, or a WaveICA search evaluated on ltQC. ltQC is never used to *fit* a correction, but when it's used to *select* one, that recipe's ltQC metrics (and `score`) are optimistic compared with recipes that never looked at ltQC. The log lists these recipes under the table |
 | `n_values_floored`, `n_values_reverted` | Values floored because a method produced non-positive output; features ComBat could not correct and reverted |
+
+**Held-out sQC check.** Without ltQC, the QC columns come from the sQC the recipes were fitted on. When you compare recipes on such data, turn on the held-out check: `QC_HOLDOUT_FOLDS=5` (in the GUI: box D on the design tab). The log reminds you when it would apply. The sQC are split into k groups, interleaved along the run within each batch. Each group in turn is relabelled as samples, so no step fits on it, the recipe is rerun, and the group's corrected values are kept. Every sQC is thus corrected by a fit that never saw it. The outputs still come from the fit on all sQC. It costs k extra fits per recipe (without RF imputation); each fit has 1/k fewer sQC, so a batch near `DRIFT_MIN_QC_NONLINEAR` may get a simpler fit in the check than in the output. Only with `QC_REFERENCE=QC`: with sQC pools made per batch, the ltQC are the held-out check. If the data has ltQC too, the QC columns still come from the ltQC; the held-out sQC are in `method_comparison_all.csv`.
 
 The `uncorrected` row is the data before correction **without** RF imputation, so it is not a like-for-like baseline. Include `none:none:none` in `CORRECTION_METHODS` (it is in the default) for an imputed-but-uncorrected reference.
 
@@ -607,7 +632,8 @@ If a recipe fails, the others still run and write their outputs. The run then en
 output/
   {COLUMN}_{POLARITY}/              e.g. RP_POS, HILIC_NEG
     sample_metadata.csv
-    method_comparison.csv           # cross-method QC comparison, best-first
+    method_comparison.csv           # cross-method QC comparison, best-first, one column per metric
+    method_comparison_all.csv       # the same with every metric for every QC group
     raw_reference.csv
     report.html                     # single-page run summary — start here
     pre_correction/

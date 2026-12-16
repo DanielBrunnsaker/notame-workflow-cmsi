@@ -15,6 +15,10 @@ VALID_BATCH_METHODS <- c("none", "combat", "limma", "ruv_s", "batchcorr",
 # drift too, but may follow a drift step (README: WaveICA).
 ATOMIC_BATCH_METHODS <- c("batchcorr", "pmp_qcrsc", "serrf", "tiger")
 
+# Batch methods that only act between batches: with one batch they are
+# skipped, and the recipe gives what its drift step alone gives.
+BETWEEN_BATCH_METHODS <- setdiff(VALID_BATCH_METHODS, c("none", ATOMIC_BATCH_METHODS))
+
 # Parses one "drift:basis:batch" string; all 3 fields are required. Returns
 # list(drift=, basis=, batch=), or a character vector of problems (callers
 # check is.list()).

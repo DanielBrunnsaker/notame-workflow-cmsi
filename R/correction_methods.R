@@ -31,9 +31,11 @@ lod2_impute <- function(se) {
 
 # Puts NA back where obs_mask is FALSE (dims must match se), then RF-imputes.
 # notame-workflow.r sets the ntree/maxiter options; the fallbacks are
-# missForest's defaults.
+# missForest's defaults. The held-out sQC refits (heldout_qc_values()) set
+# notame_workflow.skip_impute: they are scored on observed values only.
 rf_impute_corrected <- function(se, obs_mask) {
   assay(se, 1, withDimnames = FALSE)[!obs_mask] <- NA
+  if (isTRUE(getOption("notame_workflow.skip_impute"))) return(se)
   ntree   <- getOption("notame_workflow.impute_ntree", 100L)
   maxiter <- getOption("notame_workflow.impute_maxiter", 10L)
   t0 <- Sys.time()

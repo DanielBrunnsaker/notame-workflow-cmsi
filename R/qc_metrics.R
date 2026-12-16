@@ -363,28 +363,24 @@ report_batch_summary <- function(se, file = NULL, detected = NULL) {
 # QC evaluation utilities
 # ─────────────────────────────────────────────────────────────────────────────
 
-# Robust RSD (MAD / median) of the ltQC samples, one value per feature. NA
-# unless >= min_det_frac of ltQC values were observed before imputation
-# (`mask`, else non-NA), so imputed values don't drive the RSD.
-ltqc_rsd_per_feature <- function(se, min_det_frac = 0.5, mask = NULL) {
-  ltqc_idx <- which(colData(se)$QC == "ltQC")
+# Robust RSD (MAD / median) of the ltQC samples (or another `group`), one
+# value per feature. NA unless >= min_det_frac of the group's values were
+# observed before imputation (`mask`, else non-NA), so imputed values don't
+# drive the RSD.
+ltqc_rsd_per_feature <- function(se, min_det_frac = 0.5, mask = NULL, group = "ltQC") {
+  ltqc_idx <- which(colData(se)$QC == group)
   if (length(ltqc_idx) < 2) return(rep(NA_real_, nrow(se)))
   mat      <- assay(se, 1)[, ltqc_idx, drop = FALSE]
   has_mask <- !is.null(mask)
   if (has_mask) obs <- mask[, ltqc_idx, drop = FALSE]
   vapply(seq_len(nrow(mat)), function(i) {
     x  <- mat[i, ]
-    ok <- if (has_mask) obs[i, ] else !is.na(x)
+    ok <- (if (has_mask) obs[i, ] else TRUE) & is.finite(x)
     if (mean(ok) < min_det_frac || sum(ok) < 2) return(NA_real_)
     med <- median(x[ok])
     if (med <= 0) return(NA_real_)
     mad(x[ok]) / med
   }, numeric(1))
-}
-
-# Median ltQC RSD across all features passing the detection filter, or NA.
-eval_ltqc <- function(se, min_det_frac = 0.5, mask = NULL) {
-  median(ltqc_rsd_per_feature(se, min_det_frac, mask), na.rm = TRUE)
 }
 
 
@@ -417,6 +413,56 @@ ref_dratio_per_feature <- function(se, min_det_frac = 0.5, mask = NULL, referenc
 
 eval_ltqc_dratio <- function(se, min_det_frac = 0.5, mask = NULL, reference_group = "ltQC") {
   median(ref_dratio_per_feature(se, min_det_frac, mask, reference_group), na.rm = TRUE)
+}
+
+# Held-out sQC check (QC_HOLDOUT_FOLDS). Every recipe fits on the sQC, so the
+# sQC RSD after correction flatters the method that follows them most closely.
+# Here the sQC are split into `folds` groups, interleaved along injection order
+# within each batch. Each group in turn is relabelled Sample, so no step fits
+# on it, and the recipe is rerun; the group's corrected values are kept.
+# Returns the sQC's out-of-fold values (features x sQC, columns named by
+# Sample_ID). RF imputation is skipped: the scores use observed values only.
+# The random stream is restored, so the rest of the recipe is unaffected.
+heldout_qc_values <- function(data, spec, params, folds, seed) {
+  cd   <- as.data.frame(colData(data))
+  qc   <- which(cd$QC == "QC")
+  pos  <- ave(cd$Injection_order[qc], as.character(cd$Batch[qc]), FUN = function(x) rank(x, ties.method = "first"))
+  fold <- (pos - 1) %% folds + 1
+  oof  <- matrix(NA_real_, nrow(data), length(qc), dimnames = list(rownames(data), cd$Sample_ID[qc]))
+  rng  <- get0(".Random.seed", envir = globalenv())
+  old  <- options(notame_workflow.skip_impute = TRUE)
+  on.exit({ options(old); if (!is.null(rng)) assign(".Random.seed", rng, envir = globalenv()) })
+  for (f in sort(unique(fold))) {
+    held <- qc[fold == f]
+    d <- data
+    labels <- d$QC; labels[held] <- "Sample"; d$QC <- labels
+    set.seed(seed + f)
+    out <- suppressMessages(clamp_nonpositive(
+      run_correction(d, spec$drift, spec$basis, spec$batch, params)$post))
+    oof[, fold == f] <- assay(out, 1)[, match(cd$Sample_ID[held], colData(out)$Sample_ID), drop = FALSE]
+  }
+  oof
+}
+
+# Median robust RSD, D-ratio and % of features with RSD < 30% of the held-out
+# sQC (heldout_qc_values()), against the samples of the full fit `se`, with
+# the ltQC metrics' rules (values observed before correction, in >= 50% of
+# the group). oof = NULL scores se's own sQC: right when nothing was fitted
+# (the uncorrected baseline).
+heldout_qc_scores <- function(se, oof = NULL, mask) {
+  cols <- if (is.null(oof)) which(se$QC == "QC") else match(colnames(oof), colData(se)$Sample_ID)
+  if (!is.null(oof)) assay(se, 1, withDimnames = FALSE)[, cols] <- oof
+  labels <- as.character(se$QC); labels[cols] <- "heldout"; se$QC <- labels
+  rsd <- ltqc_rsd_per_feature(se, mask = mask, group = "heldout")
+  c(heldout_qc_RSD_r      = round(median(rsd, na.rm = TRUE), 4),
+    heldout_qc_D_ratio_r  = round(eval_ltqc_dratio(se, mask = mask, reference_group = "heldout"), 3),
+    heldout_pct_RSD_lt_30 = pct_below(rsd, 0.30))
+}
+
+# % of the non-NA values below `cut` (one decimal), NA if there are none.
+pct_below <- function(x, cut) {
+  x <- x[!is.na(x)]
+  if (length(x)) round(100 * mean(x < cut), 1) else NA_real_
 }
 
 # QC_REFERENCE = ltQC: per-feature ltQC RSD and D-ratio, the study-wide
@@ -740,7 +786,7 @@ composite_correction_score <- function(ltqc_permanova_r2, sample_remaining_drift
 # correlation close to Sample's is a red flag even if it looks high.
 save_correction_summary <- function(se, method, interdir, obs_mask = NULL, raw_ref = NULL,
                                      n_floored = NA_integer_, n_reverted = 0L,
-                                     ltqc_used_in_selection = FALSE) {
+                                     ltqc_used_in_selection = FALSE, heldout = NULL) {
   rd <- as.data.frame(rowData(se))
 
   # Filenames can't hold the spec's colons; the method column keeps them.
@@ -748,6 +794,7 @@ save_correction_summary <- function(se, method, interdir, obs_mask = NULL, raw_r
   write.csv(rd, file.path(interdir, paste0("qc_metrics_", method_id, ".csv")), row.names = TRUE)
 
   rsd  <- rd$RSD_r[!is.na(rd$RSD_r)]
+  ltqc_rsd <- ltqc_rsd_per_feature(se, mask = obs_mask)
   drat <- rd$D_ratio_r[!is.na(rd$D_ratio_r)]
 
   # Median sample MAD: absolute biological variance (higher = more signal retained)
@@ -771,9 +818,13 @@ save_correction_summary <- function(se, method, interdir, obs_mask = NULL, raw_r
     # Always 0 for other batch methods.
     n_values_reverted     = n_reverted,
     ltqc_used_in_selection = ltqc_used_in_selection,
-    ltqc_median_RSD_r     = round(eval_ltqc(se,             mask = obs_mask), 4),
+    ltqc_median_RSD_r     = round(median(ltqc_rsd,           na.rm = TRUE), 4),
+    ltqc_pct_RSD_lt_30    = pct_below(ltqc_rsd, 0.30),
     ltqc_median_D_ratio   = round(eval_ltqc_dratio(se,      mask = obs_mask), 3),
     ltqc_dist_ratio       = round(eval_dist_ratio(se,        group1 = "ltQC"), 3),
+    heldout_qc_RSD_r      = if (is.null(heldout)) NA_real_ else heldout[["heldout_qc_RSD_r"]],
+    heldout_qc_D_ratio_r  = if (is.null(heldout)) NA_real_ else heldout[["heldout_qc_D_ratio_r"]],
+    heldout_pct_RSD_lt_30 = if (is.null(heldout)) NA_real_ else heldout[["heldout_pct_RSD_lt_30"]],
     median_RSD_r          = round(median(rsd),               3),
     median_D_ratio_r      = round(median(drat),              3),
     pct_RSD_lt_30         = round(100 * mean(rsd < 0.30),   1),
@@ -860,8 +911,33 @@ add_batch_qc_metrics <- function(se, dratio = FALSE, mask = NULL, min_det_frac =
 }
 
 
-# Load all qc_summary_*.csv files from interdir and print a ranked comparison.
-# Saves method_comparison.csv to output_dir.
+# The comparison table's columns: one per kind of metric. The QC columns come
+# from the most independent QC group the run has (comparison_qc_source()).
+COMPARISON_LEGEND <- paste(
+  "RSD: median robust RSD (MAD/median) of the QC per feature; D_ratio: QC spread / sample spread",
+  "(both lower is better); pct_RSD_lt_30: % of features with RSD < 30% (higher is better).",
+  "qc_from says which QC these come from: the ltQC, else held-out sQC (QC_HOLDOUT_FOLDS),",
+  "else the sQC the recipes were fitted on, which flatters the methods that follow the sQC closely.",
+  "batch_R2: median R2 of batch across the samples; drift: median |correlation| of the samples",
+  "with injection order (both lower is better). structure_kept: how well the samples' within-batch",
+  "structure is kept (higher is better). score: composite of the ltQC batch separation, drift and",
+  "structure_kept (higher is better; needs ltQC in two or more batches). Ranked by score, else by RSD.",
+  "Every metric for every QC group: method_comparison_all.csv.")
+
+# Which QC group the comparison's RSD, D-ratio and % columns come from: the
+# first that some corrected recipe has, in order of independence.
+comparison_qc_source <- function(rest) {
+  has <- function(col) col %in% colnames(rest) && any(!is.na(rest[[col]]))
+  if (has("ltqc_median_RSD_r"))
+    list(from = "ltQC", cols = c("ltqc_median_RSD_r", "ltqc_median_D_ratio", "ltqc_pct_RSD_lt_30"))
+  else if (has("heldout_qc_RSD_r"))
+    list(from = "held-out sQC", cols = c("heldout_qc_RSD_r", "heldout_qc_D_ratio_r", "heldout_pct_RSD_lt_30"))
+  else list(from = "sQC (fitted on)", cols = c("median_RSD_r", "median_D_ratio_r", "pct_RSD_lt_30"))
+}
+
+# Loads the qc_summary_*.csv files from interdir, ranks them, and writes
+# method_comparison.csv (one column per kind of metric, printed and in the
+# report) and method_comparison_all.csv (every metric).
 compare_corrections <- function(interdir, output_dir) {
   files <- list.files(interdir, pattern = "^qc_summary_.+\\.csv$", full.names = TRUE)
   if (length(files) == 0) {
@@ -869,29 +945,38 @@ compare_corrections <- function(interdir, output_dir) {
     return(invisible(NULL))
   }
   tbl <- do.call(rbind, lapply(files, read.csv))
+  tbl <- rbind(tbl[tbl$method == "uncorrected", , drop = FALSE], tbl[tbl$method != "uncorrected", , drop = FALSE])
+  src <- comparison_qc_source(tbl[tbl$method != "uncorrected", , drop = FALSE])
 
-  # Uncorrected first, then by composite_score (higher = better). Fall back to
-  # RSD only when no corrected method has one (e.g. no vegan, or too few
-  # ltQC/batches for PERMANOVA). order() puts NA scores last.
-  uncorr <- tbl[tbl$method == "uncorrected", , drop = FALSE]
-  rest   <- tbl[tbl$method != "uncorrected", , drop = FALSE]
+  short <- data.frame(method = tbl$method, n_features = tbl$n_features,
+                      RSD = tbl[[src$cols[1]]], D_ratio = tbl[[src$cols[2]]], pct_RSD_lt_30 = tbl[[src$cols[3]]],
+                      batch_R2 = tbl$remaining_batch_r2, drift = tbl$sample_remaining_drift_r,
+                      structure_kept = tbl$within_batch_dist_r, score = tbl$composite_score,
+                      qc_from = src$from)
 
-  if ("composite_score" %in% colnames(tbl) && any(!is.na(rest$composite_score))) {
-    rest <- rest[order(-rest$composite_score), ]
-    cat("\n=== Correction method comparison (best first, ranked by composite_score -- higher is better) ===\n")
-  } else {
-    rank_col <- if ("ltqc_median_RSD_r" %in% colnames(tbl)) "ltqc_median_RSD_r" else "median_RSD_r"
-    rest     <- rest[order(rest[[rank_col]], rest$median_RSD_r), ]
-    cat("\n=== Correction method comparison (best first, ranked by", rank_col, ") ===\n")
-  }
-  tbl <- rbind(uncorr, rest)
-  print(tbl, row.names = FALSE)
-  if ("ltqc_used_in_selection" %in% colnames(tbl) && any(tbl$ltqc_used_in_selection %in% TRUE))
-    cat("\nNOTE: these recipes used ltQC to choose parameters or to keep/discard a correction, so",
-        "their ltQC-based metrics (incl. composite_score) are optimistic relative to the others:\n  ",
+  # Uncorrected first, then by score (higher = better), else by RSD. Without
+  # a score (no vegan, or too few ltQC/batches for PERMANOVA). order() puts
+  # NA last.
+  rest <- which(tbl$method != "uncorrected")
+  by_score <- any(!is.na(short$score[rest]))
+  rest <- rest[if (by_score) order(-short$score[rest]) else order(short$RSD[rest], short$D_ratio[rest])]
+  ord  <- c(which(tbl$method == "uncorrected"), rest)
+  tbl <- tbl[ord, , drop = FALSE]; short <- short[ord, , drop = FALSE]
+
+  cat("\n=== Correction method comparison (best first, ranked by ", if (by_score) "score" else "RSD",
+      "; QC columns from the ", src$from, ") ===\n", sep = "")
+  print(short, row.names = FALSE)
+  cat(strwrap(COMPARISON_LEGEND, width = 110), sep = "\n")
+  if (any(tbl$ltqc_used_in_selection %in% TRUE))
+    cat("NOTE: these recipes used ltQC to choose parameters or to keep/discard a correction, so",
+        "their ltQC-based metrics (incl. score) are optimistic relative to the others:\n  ",
         paste(tbl$method[tbl$ltqc_used_in_selection %in% TRUE], collapse = ", "), "\n")
+  if (src$from == "sQC (fitted on)" && length(rest) > 1)
+    cat("NOTE: no ltQC, so the QC columns come from the sQC the recipes were fitted on. For a fair",
+        "comparison, rerun with QC_HOLDOUT_FOLDS=5 (held-out sQC).\n")
   cat("NOTE: the 'uncorrected' row is not RF-imputed; for a like-for-like baseline compare",
       "against a none:none:none recipe.\n")
-  write.csv(tbl, file.path(output_dir, "method_comparison.csv"), row.names = FALSE)
-  invisible(tbl)
+  write.csv(short, file.path(output_dir, "method_comparison.csv"), row.names = FALSE)
+  write.csv(tbl, file.path(output_dir, "method_comparison_all.csv"), row.names = FALSE)
+  invisible(short)
 }

@@ -142,6 +142,34 @@ no_qc <- make_se(mat, rep("Sample", n), rep("B2", n), inj)
 check("hybrid leaves a batch with no QC and no ltQC uncorrected",
       identical(assay(suppressMessages(resolve_drift_fn("huber", "hybrid")(no_qc, p)), 1), assay(no_qc, 1)))
 
+# ── Held-out sQC check (QC_HOLDOUT_FOLDS) ───────────────────────────────────
+# A stand-in run_correction() records what each refit is given. The 7 sQC
+# (run order 1, 6, 11, 16, 21, 26, 27) go to folds 1 2 3 1 2 3 1.
+qc <- which(type == "QC"); seen <- list(); real_run_correction <- run_correction
+run_correction <- function(data, ...) { seen[[length(seen) + 1]] <<- data$QC; list(post = data) }
+oof <- heldout_qc_values(se, list(drift = "loess", basis = "qc", batch = "none"), p, folds = 3, seed = 1)
+run_correction <- real_run_correction
+hidden <- lapply(seen, function(l) which(l != type))
+check("held-out sQC: each refit sees its fold's sQC as samples, every sQC is held out once, values come back in place",
+      identical(hidden, list(qc[c(1, 4, 7)], qc[c(2, 5)], qc[c(3, 6)])) &&
+      all(mapply(function(l, h) all(l[h] == "Sample"), seen, hidden)) &&
+      identical(unname(oof), unname(assay(se, 1)[, qc])))
+row <- function(m, lt, ho, sq) data.frame(method = m, ltqc_median_RSD_r = lt, heldout_qc_RSD_r = ho, median_RSD_r = sq)
+check("comparison QC columns: ltQC, else held-out sQC, else the fitted sQC",
+      comparison_qc_source(row("a", 0.2, 0.3, 0.1))$from == "ltQC" &&
+      comparison_qc_source(row("a", NA, 0.3, 0.1))$from == "held-out sQC" &&
+      comparison_qc_source(row("a", NA, NA, 0.1))$from == "sQC (fitted on)")
+if (requireNamespace("notame", quietly = TRUE)) {
+  suppressPackageStartupMessages(library(notame))   # merge_notame_sets()
+  fit  <- suppressMessages(resolve_drift_fn("loess", "qc")(se, p))
+  rsd  <- function(x, g) median(ltqc_rsd_per_feature(x, group = g), na.rm = TRUE)
+  held <- heldout_qc_scores(fit, heldout_qc_values(se, list(drift = "loess", basis = "qc", batch = "none"),
+                                                   p, folds = 3, seed = 1), mask = NULL)[["heldout_qc_RSD_r"]]
+  check(sprintf("held-out sQC RSD of loess:qc sits between the fitted sQC and the raw ones (%.3f < %.3f < %.3f)",
+                rsd(fit, "QC"), held, rsd(se, "QC")),
+        rsd(fit, "QC") < held && held < rsd(se, "QC"))
+}
+
 # ── drift=auto scoring ──────────────────────────────────────────────────────
 # ltQC sits at a different level than the samples; a curve that follows the
 # drift must still score better than flat (the old error score did not).
@@ -317,9 +345,8 @@ bm <- rowData(add_batch_qc_metrics(se, dratio = TRUE, mask = pm))
 check("per-batch metrics ignore values missing before imputation (NA unless >= 2 and >= 50% present)",
       is.na(bm$RSD_r_A[1]) && is.na(bm$D_ratio_r_A[1]) && !is.na(bm$RSD_r_A[2]) && !is.na(bm$RSD_r_B[1]))
 lq <- rowData(add_ltqc_quality(se))
-check("ltQC RSD per feature; eval_ltqc is its median",
-      isTRUE(all.equal(lq$ltQC_RSD_r[1], mad(c(200, 220)) / 210)) &&
-      isTRUE(all.equal(eval_ltqc(se), median(lq$ltQC_RSD_r))))
+check("ltQC RSD per feature",
+      isTRUE(all.equal(lq$ltQC_RSD_r[1], mad(c(200, 220)) / 210)))
 cd <- colData(se)
 cd1 <- cd; cd1$QC[8] <- "Sample"   # batch B left with one sQC: no replicate set
 check("ruv_s replicate sets: one sQC set, or ltQC plus one sQC set per batch",
@@ -403,6 +430,12 @@ check("every suggested recipe is valid",
 check("not randomised: combat gets a caution, ruv_s doesn't",
       length(recipe_cautions("auto:hybrid:combat", randomised = FALSE)) > 0 &&
       length(recipe_cautions("auto:hybrid:ruv_s", randomised = FALSE)) == 0)
+one <- recipe_advice(one_batch = TRUE)
+check("one batch: only drift recipes are suggested, and between-batch methods get a caution",
+      all(vapply(c(one$start, one$compare), function(r) !parse_correction_method_spec(r)$batch %in%
+                   BETWEEN_BATCH_METHODS && legal(r), TRUE)) &&
+      length(recipe_cautions("none:none:waveica", one_batch = TRUE)) > 0 &&
+      length(recipe_cautions("none:none:serrf", randomised = FALSE, one_batch = TRUE)) == 0)
 
 # ── IN_SAMPLE_QC rule ───────────────────────────────────────────────────────
 qcf <- tempfile(fileext = ".csv")

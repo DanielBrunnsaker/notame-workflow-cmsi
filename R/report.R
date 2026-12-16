@@ -160,7 +160,7 @@ write_run_report <- function(interdir, output_dir, mode_label, in_xlsx,
     "<div class=\"table-scroll\">", df_to_html_table(run_log_df, row_class = run_log_rows), "</div>",
 
     "<h2>Method comparison</h2>",
-    "<p class=\"muted\">Best (non-baseline) method by rank highlighted.</p>",
+    "<p class=\"muted\">Best (non-baseline) method by rank highlighted. ", html_escape(COMPARISON_LEGEND), "</p>",
     "<div class=\"table-scroll\">", df_to_html_table(comparison, row_class = comparison_rows), "</div>",
 
     "<h2>Pre-correction QC plots</h2>",
