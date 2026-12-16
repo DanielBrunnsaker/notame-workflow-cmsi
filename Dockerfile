@@ -1,7 +1,8 @@
 FROM rocker/r-ver:4.5.2
 
 # libuv1-dev and zlib1g-dev are for the GUI packages: fs >= 2.0 links the
-# system libuv, and httpuv needs zlib.
+# system libuv, and httpuv needs zlib. libglpk-dev and libgmp3-dev are for
+# igraph (notame's feature clustering).
 RUN apt-get update && apt-get install -y \
     git \
     libcurl4-openssl-dev \
@@ -17,6 +18,8 @@ RUN apt-get update && apt-get install -y \
     poppler-utils \
     libuv1-dev \
     zlib1g-dev \
+    libglpk-dev \
+    libgmp3-dev \
     && rm -rf /var/lib/apt/lists/*
 
 ENV RENV_PATHS_LIBRARY=/renv/library

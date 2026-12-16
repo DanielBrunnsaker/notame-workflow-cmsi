@@ -3121,6 +3121,12 @@
       "Source": "Repository",
       "Repository": "CRAN"
     },
+    "igraph": {
+      "Package": "igraph",
+      "Version": "2.3.3",
+      "Source": "Repository",
+      "Repository": "CRAN"
+    },
     "impute": {
       "Package": "impute",
       "Version": "1.84.0",

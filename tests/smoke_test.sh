@@ -52,12 +52,14 @@ for out in out_msdial out_xcms; do
   [ -f "$O/output/RP_POS/report.html" ]            || fail "$out: report.html missing"
   grep -q "Pipeline commit" "$O/intermediates/RP_POS/run_parameters.txt" || fail "$out: commit not recorded"
   grep -q "^SEED:" "$O/intermediates/RP_POS/run_parameters.txt"          || fail "$out: seed not recorded"
+  # Feature clustering needs igraph, which notame only suggests
+  ls "$O"/output/RP_POS/*/results_clustered*.xlsx >/dev/null 2>&1 || fail "$out: no clustered results (is igraph installed?)"
 done
 
-# within_batch_dist_r must be computed (it silently went NA when the output folder was missing)
+# structure_kept must be computed (it silently went NA when the output folder was missing)
 docker run --rm -v "$WORK/out_msdial:/processed:ro" --entrypoint Rscript "$IMAGE" -e \
-  'x <- read.csv("/processed/output/RP_POS/method_comparison.csv"); print(x[, c("method","within_batch_dist_r","composite_score","ltqc_used_in_selection")]); stopifnot(all(!is.na(x$within_batch_dist_r[x$method != "uncorrected"])))' \
-  || fail "within_batch_dist_r is NA"
+  'x <- read.csv("/processed/output/RP_POS/method_comparison.csv"); print(x); stopifnot(all(!is.na(x$structure_kept[x$method != "uncorrected"])))' \
+  || fail "structure_kept is NA"
 
 # Same data, either input: same output
 docker run --rm -v "$REPO/tests:/tests:ro" -v "$WORK:/work:ro" --entrypoint Rscript "$IMAGE" \
