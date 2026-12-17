@@ -153,7 +153,14 @@ hidden <- lapply(seen, function(l) which(l != type))
 check("held-out sQC: each refit sees its fold's sQC as samples, every sQC is held out once, values come back in place",
       identical(hidden, list(qc[c(1, 4, 7)], qc[c(2, 5)], qc[c(3, 6)])) &&
       all(mapply(function(l, h) all(l[h] == "Sample"), seen, hidden)) &&
-      identical(unname(oof), unname(assay(se, 1)[, qc])))
+      identical(unname(oof$qc), unname(assay(se, 1)[, qc])) &&
+      # the refits' samples, not the held-out sQC relabelled as samples
+      isTRUE(all.equal(unname(oof$sample[, "rsd"]), ltqc_rsd_per_feature(se, group = "Sample"))))
+check("score: geometric mean of precision, batch, drift and structure; no batch term with one batch",
+      composite_correction_score(0.5, 0.5, 0.5, 0.5) == 0.5 &&
+      composite_correction_score(0.5, NA, 0.5, 0.5, one_batch = TRUE) == 0.5 &&
+      is.na(composite_correction_score(0.5, NA, 0.5, 0.5)) &&
+      composite_correction_score(1.2, 0.1, 0.1, 0.9) == 0)
 row <- function(m, lt, ho, sq) data.frame(method = m, ltqc_median_RSD_r = lt, heldout_qc_RSD_r = ho, median_RSD_r = sq)
 check("comparison QC columns: held-out sQC if asked for, else ltQC, else the fitted sQC",
       comparison_qc_source(row("a", 0.2, 0.3, 0.1))$from == "held-out sQC" &&
@@ -430,6 +437,14 @@ check("every suggested recipe is valid",
 check("not randomised: combat gets a caution, ruv_s doesn't",
       length(recipe_cautions("auto:hybrid:combat", randomised = FALSE)) > 0 &&
       length(recipe_cautions("auto:hybrid:ruv_s", randomised = FALSE)) == 0)
+# batchCorr fits between the first and last sQC only (inj 2..4 here); the
+# outer injections get the end sQC's factor: 1 at the start, 2 at the end.
+raw <- matrix(c(10, 10, 10, 10, 10, 20, 20, 20, 20, 20), 5, dimnames = list(paste0("s", 1:5), c("f1", "f2")))
+fit <- list(TestInjs = 2:4, TestFeats = raw[2:4, ], TestFeatsCorr = raw[2:4, ] * c(1, 1.5, 2), TestFeatsFinal = NULL)
+held <- batchcorr_hold_ends(fit, raw, inj = 1:5, is_qc = c(FALSE, TRUE, FALSE, TRUE, FALSE))
+check("batchcorr: injections outside the sQC span get the nearest sQC's correction",
+      identical(held$TestInjs, 1:5) && all(held$TestFeatsCorr[, "f1"] == c(10, 10, 15, 20, 20)) &&
+      all(held$TestFeatsCorr[, "f2"] == 2 * held$TestFeatsCorr[, "f1"]) && is.null(held$TestFeatsFinal))
 gappy <- recipe_advice(gaps = TRUE)
 check("many gaps: placeholder methods get a caution and drop out; gap-tolerant ones are suggested",
       length(recipe_cautions("none:none:waveica", gaps = TRUE)) > 0 &&

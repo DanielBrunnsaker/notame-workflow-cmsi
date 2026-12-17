@@ -454,9 +454,45 @@ correct_pmp_qcrsc <- function(data, min_qc = 4L) {
   list(pre = combined, post = combined, obs_mask = obs_mask)
 }
 
+# batchCorr fits a batch only between its first and last sQC. Injections
+# outside that span get the nearest end sQC's correction factor (corrected /
+# raw), as the other drift fits hold their curve's end value
+# (clamp_to_range()). They are added, in injection order, to the fields
+# mergeBatches() and the single-batch path read. bmat: the whole batch,
+# injections x features, sorted by injection order (inj).
+batchcorr_hold_ends <- function(bc, bmat, inj, is_qc) {
+  qc_inj <- inj[is_qc]
+  inside <- inj >= min(qc_inj) & inj <= max(qc_inj)
+  first  <- which(is_qc & inj == min(qc_inj))[1]
+  last   <- which(is_qc & inj == max(qc_inj))[1]
+  extend <- function(corr) {
+    if (is.null(corr)) return(NULL)
+    raw <- bmat[, colnames(corr), drop = FALSE]
+    out <- raw
+    out[inside, ] <- corr
+    for (side in list(list(rows = which(inj < min(qc_inj)), ref = first),
+                      list(rows = which(inj > max(qc_inj)), ref = last))) {
+      if (length(side$rows) == 0) next
+      f <- out[side$ref, ] / raw[side$ref, ]
+      f[!is.finite(f) | f <= 0] <- 1
+      out[side$rows, ] <- sweep(raw[side$rows, , drop = FALSE], 2, f, "*")
+    }
+    out
+  }
+  bc$TestInjs       <- inj
+  bc$TestFeats      <- bmat[, colnames(bc$TestFeats), drop = FALSE]
+  bc$TestFeatsCorr  <- extend(bc$TestFeatsCorr)
+  bc$TestFeatsFinal <- extend(bc$TestFeatsFinal)
+  bc
+}
+
+# modelNames: batchCorr's defaults, with VII first. batchCorr merges the
+# models' BICs in order and fails outright ("invalid 'length' argument") when
+# the first one can't be fitted, as VVV can't with few features per sQC. VII
+# always fits; mclust still picks the best BIC, so the order changes nothing else.
 correct_batchcorr <- function(data,
                               G          = seq(5, 35, by = 10),
-                              modelNames = c("VVV", "VVE", "VEV", "VEE", "VEI", "VVI", "VII"),
+                              modelNames = c("VII", "VVV", "VVE", "VEV", "VEE", "VEI", "VVI"),
                               qualRatio  = 0.4) {
   suppressPackageStartupMessages(library(batchCorr))
 
@@ -482,28 +518,35 @@ correct_batchcorr <- function(data,
     bmat  <- bmat[ord, , drop = FALSE]
     bmeta <- bmeta[ord, ]
     sgrp  <- ifelse(bmeta$QC == "QC", "QC", "Sample")
+    inj   <- bmeta$Injection_order
+    # batchCorr refuses injections before the first or after the last sQC;
+    # they are fitted without and held afterwards (batchcorr_hold_ends()).
+    qc_inj <- inj[sgrp == "QC"]
+    inside <- if (length(qc_inj) >= 2) inj >= min(qc_inj) & inj <= max(qc_inj) else rep(TRUE, length(inj))
 
+    reason <- NULL
     bc <- tryCatch({
       correctDrift(
-        peakTable    = bmat,
-        injections   = bmeta$Injection_order,
-        sampleGroups = sgrp,
+        peakTable    = bmat[inside, , drop = FALSE],
+        injections   = inj[inside],
+        sampleGroups = sgrp[inside],
         QCID         = "QC",
         G            = G,
         modelNames   = modelNames,
         CVlimit      = Inf,
         report       = FALSE
       )
-    }, error = function(e) {
-      message("    WARNING: correctDrift failed for batch ", b, ": ", conditionMessage(e))
-      NULL
-    })
+    }, error = function(e) { reason <<- conditionMessage(e); NULL })
 
     # A failed batch would otherwise be silently dropped from the output.
     if (is.null(bc))
-      stop("batchCorr drift correction failed for batch ", b, " (", sum(bmeta$QC == "QC"),
-           " QC sample(s)); batchcorr needs usable QC in every batch. ",
-           "Use a recipe that tolerates QC-poor batches (e.g. loess:hybrid:combat).")
+      stop("batchCorr drift correction failed for batch ", b, " (", length(qc_inj), " sQC): ", reason,
+           ". batchcorr needs usable sQC in every batch; use a recipe with its own drift step, e.g. ",
+           if (length(batches) == 1) "auto:hybrid:none" else "auto:hybrid:combat", ".")
+    if (!all(inside)) {
+      message("    ", sum(!inside), " injection(s) outside the sQC range: correction held at the nearest sQC")
+      bc <- batchcorr_hold_ends(bc, bmat, inj, sgrp == "QC")
+    }
     batch_corrObjs[[b]] <- bc
   }
 
