@@ -13,6 +13,7 @@ tiger_correct_feature <- function(j, ctx) {
   set.seed(ctx$seed + j, kind = "L'Ecuyer-CMRG")
   v   <- ctx$names[j]
   out <- ctx$X[[v]]
+  replaced <- logical(length(out))
   for (b in ctx$batches) {
     tr <- which(ctx$train & ctx$batch == b)
     te <- which(ctx$batch == b)
@@ -24,7 +25,9 @@ tiger_correct_feature <- function(j, ctx) {
     bad  <- !is.finite(pred) | pred < 0         # as run_TIGER(): keep the raw value
     pred[bad] <- ctx$X[te, v][bad]
     out[te] <- pred
+    replaced[te[bad]] <- TRUE
   }
+  attr(out, "replaced") <- replaced
   out
 }
 
@@ -47,9 +50,10 @@ correct_tiger <- function(data, p) {
   message("==> Drift correction + batch correction (TIGER)")
   out <- tiger_correct(data, min_qc = max(4L, p$min_qc_per_batch, p$min_qc_nonlinear),
                        min_qc_coverage = p$min_qc_coverage, n_cores = p$n_cores)
+  n_nonpositive <- sum(metadata(out)$n_nonpositive)  # NULL (0) if TIGER corrected nothing
   message("==> Imputation (RF on corrected data)")
   out <- rf_impute_corrected(out, obs_mask)
-  list(pre = out, post = out, obs_mask = obs_mask)
+  list(pre = out, post = out, obs_mask = obs_mask, n_nonpositive = n_nonpositive)
 }
 
 tiger_correct <- function(data, min_qc = 8L, min_qc_coverage = 0, n_cores = 1L) {
@@ -96,5 +100,12 @@ tiger_correct <- function(data, min_qc = 8L, min_qc_coverage = 0, n_cores = 1L) 
   corrected <- t(do.call(cbind, cols))
   corrected[!obs] <- NA
   assay(data, 1, withDimnames = FALSE) <- corrected
+  # Measured values TIGER predicted negative or non-finite (raw value kept);
+  # reported with the floored values.
+  replaced <- t(do.call(cbind, lapply(cols, attr, "replaced")))
+  metadata(data)$n_nonpositive <- sum(replaced & obs)
+  if (metadata(data)$n_nonpositive > 0)
+    message("  TIGER predicted a negative or non-finite value for ", metadata(data)$n_nonpositive,
+            " measured value(s): raw value kept, as run_TIGER() does")
   data
 }

@@ -187,13 +187,12 @@ batch_drop_gain <- function(fail, pass_frac = 1, max_steps = 10) {
 #      lenient on purpose; Leys et al. 2013 suggest 2.5. Biological samples
 #      only, as batches differ in QC count and QCs have fewer NAs. Skipped with
 #      < min_batches batches or zero MAD;
-#   2. more than max_removed_frac of its injections were excluded or removed;
-#   3. fewer than min_samples biological samples remain.
-# mad_k = 0, max_removed_frac = 1 and min_samples = 0 switch a rule off.
-# `n_removed`: named vector, injections removed per batch. Returns one row per
-# batch with `flag_reason` (NA = passes); median and MAD as attributes.
-batch_qc_table <- function(se, n_removed, mad_k = 5, max_removed_frac = 1,
-                           min_samples = 10, min_batches = 5) {
+#   2. fewer than min_samples biological samples remain.
+# mad_k = 0 and min_samples = 0 switch a rule off.
+# `n_removed`: named vector, injections removed per batch (reported as
+# n_removed and removed_frac, not a rule). Returns one row per batch with
+# `flag_reason` (NA = passes); median and MAD as attributes.
+batch_qc_table <- function(se, n_removed, mad_k = 5, min_samples = 10, min_batches = 5) {
   cd    <- as.data.frame(colData(se))
   batch <- as.character(cd$Batch)
   inj   <- cd$QC %in% c("Sample", "QC", "ltQC")
@@ -222,11 +221,9 @@ batch_qc_table <- function(se, n_removed, mad_k = 5, max_removed_frac = 1,
   r1 <- flag(mad_k > 0 && usable, out$missing_mads_above > mad_k,
              sprintf("median missingness %.1f%% is %.1f MADs above the across-batch median (%.1f%%)",
                      x, out$missing_mads_above, med))
-  r2 <- flag(max_removed_frac < 1, out$removed_frac > max_removed_frac,
-             sprintf("%d of %d injections excluded or removed", out$n_removed, out$n_injections + out$n_removed))
-  r3 <- flag(min_samples > 0, out$n_samples < min_samples,
+  r2 <- flag(min_samples > 0, out$n_samples < min_samples,
              sprintf("%d biological samples left (< %d)", out$n_samples, as.integer(min_samples)))
-  out$flag_reason <- apply(cbind(r1, r2, r3), 1, function(r)
+  out$flag_reason <- apply(cbind(r1, r2), 1, function(r)
     if (all(is.na(r))) NA_character_ else paste(r[!is.na(r)], collapse = "; "))
 
   attr(out, "missing_median") <- med
@@ -277,29 +274,31 @@ low_intensity_keep <- function(se, cutoff) {
   !is.na(qc_median) & qc_median >= cutoff
 }
 
-# QC_RSD_FILTER (pre-correction): per feature, robust QC RSD (MAD/median) is
-# computed in each batch with >= 2 QC and >= 2 observed QC values for that
-# feature ("evaluable"). A feature is removed if its RSD exceeds `threshold`
-# in >= 50% of its evaluable batches; a feature with no evaluable batch is
-# kept (nothing to judge it on). Returns a logical keep-vector.
-qc_rsd_filter_keep <- function(se, threshold) {
-  cd      <- as.data.frame(colData(se))
-  mat     <- assay(se, 1)
-  batches <- unique(as.character(cd$Batch))
-  rsd_mat <- matrix(NA_real_, nrow(mat), length(batches))
-  for (j in seq_along(batches)) {
-    idx <- which(cd$QC == "QC" & as.character(cd$Batch) == batches[j])
-    if (length(idx) < 2) next
-    rsd_mat[, j] <- apply(mat[, idx, drop = FALSE], 1, function(x) {
-      x <- x[!is.na(x)]
-      if (length(x) < 2) return(NA_real_)
-      med <- median(x)
-      if (med <= 0) NA_real_ else mad(x) / med
-    })
-  }
-  n_eval <- rowSums(!is.na(rsd_mat))
-  n_fail <- rowSums(rsd_mat > threshold, na.rm = TRUE)
-  n_eval == 0 | n_fail / pmax(n_eval, 1) < 0.5
+# QC_ABOVE_SAMPLES_FILTER (pre-correction, raw values): a pooled sQC holds the
+# mean of its samples, so it can't be above all of them. A feature whose sQC
+# median is above the highest Sample value in every batch comes from handling
+# or processing the sQC (pooling, the vial in the autosampler, samples
+# gap-filled at background), not from the samples. Each batch is compared to
+# its own sQC median (same drift and batch shift), or to the study-wide sQC
+# median if it has fewer than 2 sQC values; a batch needs >= 2 Sample values to
+# count. Every batch, not a majority: with one study pool, a compound found
+# only in some batches' samples is above the samples of the other batches.
+# ltQC is a different material and is not used. Returns a logical keep-vector.
+qc_above_samples_keep <- function(se) {
+  cd    <- as.data.frame(colData(se))
+  mat   <- assay(se, 1)
+  batch <- as.character(cd$Batch)
+  is_qc <- cd$QC == "QC"
+  stat  <- function(cols, f) apply(mat[, cols, drop = FALSE], 1, function(x)
+    if (sum(!is.na(x)) >= 2) f(x, na.rm = TRUE) else NA_real_)
+  study_ref <- stat(is_qc, median)
+  above <- matrix(vapply(unique(batch[cd$QC == "Sample"]), function(b) {
+    ref <- stat(is_qc & batch == b, median)
+    ref[is.na(ref)] <- study_ref[is.na(ref)]
+    ref > stat(cd$QC == "Sample" & batch == b, max)
+  }, logical(nrow(mat))), nrow = nrow(mat))
+  n_eval <- rowSums(!is.na(above))
+  !(n_eval > 0 & rowSums(above, na.rm = TRUE) == n_eval)
 }
 
 # Per-batch overview, printed and saved as CSV. median_QC_RSD_pct: median
@@ -797,7 +796,7 @@ composite_correction_score <- function(rsd, batch_r2, drift, structure, one_batc
 # *_median_correlation (eval_qc_correlation()) means little alone: QC/ltQC
 # correlation close to Sample's is a red flag even if it looks high.
 save_correction_summary <- function(se, method, interdir, obs_mask = NULL, raw_ref = NULL,
-                                     n_floored = NA_integer_, n_reverted = 0L,
+                                     n_nonpositive = NA_integer_, n_reverted = 0L,
                                      ltqc_used_in_selection = FALSE, heldout = NULL) {
   rd <- as.data.frame(rowData(se))
 
@@ -814,7 +813,10 @@ save_correction_summary <- function(se, method, interdir, obs_mask = NULL, raw_r
     method                = method,
     n_features            = nrow(se),
     n_batches             = length(unique(colData(se)$Batch)),
-    n_values_floored      = n_floored,
+    # Values the correction made zero, negative or non-finite: floored, or
+    # replaced by the method itself (SERRF, TIGER, QC-RSC).
+    n_values_nonpositive  = n_nonpositive,
+    pct_values_nonpositive = round(100 * n_nonpositive / length(assay(se, 1)), 3),
     # Features ComBat left non-finite, reverted to pre-ComBat values
     # (revert_nonfinite_combat()): uncorrected, unlike floored values.
     # Always 0 for other batch methods.
@@ -914,8 +916,10 @@ add_batch_qc_metrics <- function(se, dratio = FALSE, mask = NULL, min_det_frac =
 # The comparison table's columns: one per kind of metric. The QC columns come
 # from the most independent QC group the run has (comparison_qc_source()).
 COMPARISON_LEGEND <- paste(
+  "pct_nonpositive: % of values the correction made zero, negative or non-finite, then floored or",
+  "replaced by the method (should be ~0).",
   "RSD: median robust RSD (MAD/median) of the QC per feature (lower is better). RSD_fitted: the same for",
-  "the sQC the recipe was fitted on, as QC_RSD_FILTER and the _rsd30 files use it; well below RSD means",
+  "the sQC the recipe was fitted on, as the _rsdXX files use it; well below RSD means",
   "the recipe follows its sQC more closely than it corrects the rest. sample_RSD: the same",
   "for the samples, from the same fits; D_ratio: QC spread / sample spread, roughly RSD / sample_RSD",
   "(lower is better, but it also rises when a method shrinks the samples' spread);",
@@ -963,6 +967,7 @@ compare_corrections <- function(interdir, output_dir) {
            tbl$within_batch_dist_r, tbl$n_batches < 2)
 
   short <- data.frame(method = tbl$method, n_features = tbl$n_features,
+                      pct_nonpositive = tbl$pct_values_nonpositive,
                       RSD = tbl[[src$cols[1]]], RSD_fitted = tbl$median_RSD_r,
                       sample_RSD = tbl[[src$sample]], D_ratio = tbl[[src$cols[2]]],
                       pct_RSD_lt_30 = tbl[[src$cols[3]]],

@@ -335,7 +335,7 @@ detected). It must cover every feature and sample being processed. Rule:
 **gap-filled values are measured values.** XCMS integrates them at the
 feature's m/z and retention-time-corrected RT, so they count as detected in
 every feature filter (`QC_DETECTION_LIMIT`, `SAMPLE_DETECTION_LIMIT`,
-`MIN_BATCH_DETECTION`, `MIN_BATCH_DETECTION_FRAC`, QC-RSD) and are used in the
+`MIN_BATCH_DETECTION`, `MIN_BATCH_DETECTION_FRAC`, `QC_ABOVE_SAMPLES_FILTER`) and are used in the
 batch missingness rule, the correction, the QC metrics and the imputation
 (they are never re-imputed). The table is used only where a fill can't be
 taken as signal: the failed-injection floors `MIN_QC_SAMPLE_DETECTION` and
@@ -422,7 +422,7 @@ Most batch methods line batches up on the samples themselves: they make every ba
 | `loess`, `huber`, `spline`, `auto` with `basis=samples` | — (fit on the samples) | Works, but ignores the QC | Works, but ignores the QC | For batches with no usable QC | ✓ |
 | **Batch step** | | | | | |
 | `ruv_s` | QC: all sQC (one pool), the ltQC (a pool per batch) | ✓ | ✓ | ⚠ a batch without replicates has nothing to anchor it | ⚠ LoD/2 |
-| `pmp_qcrsc` | sQC | ✓ | ✗ the run stops | ⚠ batches below `DRIFT_MIN_QC_NONLINEAR` sQC stay raw | ✓ |
+| `pmp_qcrsc` | sQC | ✓ | ✗ the run stops | ⚠ batches below `DRIFT_MIN_QC_NONLINEAR` sQC stay raw, and so does a feature with fewer measured sQC than that in a batch | ✓ |
 | `batchcorr` | sQC | ✓ | ✗ the run stops | ✗ the run stops if a batch's QC fit fails | ⚠ LoD/2 |
 | `tiger` | sQC (one study-wide target) | ✓ `none:none:tiger` | ✗ the run stops | Batches without nonlinear QC support stay uncorrected | ⚠ LoD/2 |
 | `combat`, `limma` | Samples (batch means; ComBat also the spread) | ✓ | ✓ | ✓ | ✓ |
@@ -472,7 +472,6 @@ If batches differ in biology **and** a batch has no usable QC, no method can tel
 | `QC_OUTLIER_MAD_K` | `5` | Remove a QC/ltQC whose PCA distance (log2, scaled, top 5 PCs) from the median of its group in its batch is above median + K × MAD. Catches odd intensity profiles (contamination, carryover). `0` = off |
 | `QC_OUTLIER_MIN_N` | `3` | Min samples of a group in a batch for that check. ltQC often come in 3s, so a higher value would skip them |
 | `BATCH_MISSING_MAD_K` | `5` | Flag a batch whose median missingness per biological sample is more than K MADs above the median across batches (gap-filled values count as present). Lenient on purpose, since removing a batch loses all its samples; 2.5 (Leys et al. 2013) is stricter. Needs ≥ 5 batches. `0` = off |
-| `MAX_BATCH_REMOVED_FRAC` | `1` (off) | Flag a batch that lost more than this fraction of its injections, before import or in the checks above. Off by default: small or poor batches are caught by `MIN_BATCH_SAMPLES` and `BATCH_MISSING_MAD_K`. Keep failed injections in the sample sheet (`exclude_for_downstream`) so they count. `removed_frac` is in `batch_qc.csv` either way |
 | `MIN_BATCH_SAMPLES` | `10` | Flag a batch with fewer biological samples left. `0` = off |
 | `BATCH_QC_REMOVE` | `TRUE` | `TRUE` removes flagged batches; `FALSE` only reports them |
 | **Feature filters (before correction)** | | |
@@ -483,7 +482,7 @@ If batches differ in biology **and** a batch has no usable QC, no method can tel
 | `MIN_BATCH_DETECTION` | `2` | Min values (detected or gap-filled) a feature needs in every batch, so ComBat and limma can estimate every batch. With fewer, HarmonizR leaves that batch out for the feature and its values are imputed afterwards. A technical floor, not a quality filter. `0` = off |
 | `MIN_BATCH_DETECTION_FRAC` | `0` (off) | Min fraction of each batch's injections (QC included) a feature must be detected in. Mainly for the methods that fill gaps with LoD/2 placeholders before they fit (`ruv_s`, `waveica`, `serrf`, `tiger`, `batchcorr`) |
 | `MIN_BATCH_PASS_FRAC` | `1.0` | Share of batches that must pass `MIN_BATCH_DETECTION_FRAC`. With many batches use e.g. `0.9` |
-| `QC_RSD_FILTER` | off | Remove features whose robust sQC RSD exceeds this in ≥ 50% of batches, before correction, e.g. `0.80` |
+| `QC_ABOVE_SAMPLES_FILTER` | `TRUE` | Remove features whose sQC median is above every sample, in every batch: a pool can't be above all of its samples, so these are artefacts of the sQC (pooling, the vial in the autosampler, samples gap-filled at background). A batch without sQC is compared to the study-wide sQC median. Set `FALSE` if the sQC is not a pool of these samples, e.g. reference plasma |
 | **Output filters (after correction)** | | |
 | `RSD_THRESHOLD` | `0.30` | RSD cutoff for the `_rsdXX` (study-wide) and `_batchrsdXX` (per batch) outputs; the suffix follows the value. Broadhurst et al. 2018: < 20–30% |
 | `D_RATIO_THRESHOLD` | `0.50` | Robust D-ratio cutoff (MAD(QC) / MAD(samples)), applied together with `RSD_THRESHOLD`. Broadhurst et al. 2018: < 50%. `0` = off |
@@ -580,8 +579,9 @@ Every recipe gets a one-row QC summary, and all of them are collected (best firs
 
 | Column | Meaning (direction) |
 |---|---|
+| `pct_nonpositive` | % of values the correction made zero, negative or non-finite. They are floored at half the feature's smallest positive value, or replaced by the method itself (SERRF and TIGER keep the raw value or put in a small positive one, as their original code does). Should be about 0; a recipe well above it fails on these data |
 | `RSD` | Median robust RSD (MAD / median) of the QC, per feature. Lower is better |
-| `RSD_fitted` | The same for the sQC the recipe was fitted on, in the output: what `QC_RSD_FILTER` and the `_rsd30` files use, and what is usually reported. Optimistic, because the recipe fitted on these sQC. Equals `RSD` when `qc_from` is the fitted sQC; well below a held-out `RSD`, it shows a recipe that follows its sQC more closely than it corrects the rest |
+| `RSD_fitted` | The same for the sQC the recipe was fitted on, in the output: what the `_rsdXX` files use, and what is usually reported. Optimistic, because the recipe fitted on these sQC. Equals `RSD` when `qc_from` is the fitted sQC; well below a held-out `RSD`, it shows a recipe that follows its sQC more closely than it corrects the rest |
 | `sample_RSD` | The same for the samples, from the same fits as `RSD`. Correction lowers it by removing drift and batch effects from the samples; a method that removes biology lowers it too |
 | `D_ratio` | Median robust D-ratio: the QC's spread / the samples' spread, per feature, roughly `RSD` / `sample_RSD`. Lower is better, but it also rises when a method shrinks the samples' spread more than the QC's: compare the two RSD columns |
 | `pct_RSD_lt_30` | % of features with QC RSD < 30%. Higher is better |
@@ -607,7 +607,8 @@ Recipes are ranked by `score`, else by `RSD`. Only values measured before imputa
 | `*_median_correlation` | Median correlation between the injections of a group (sQC, ltQC, samples) |
 | `sample_RSD_r` | Median robust RSD of the samples, per feature, in the output (the fit on all sQC) |
 | `ltqc_used_in_selection` | `TRUE` if the recipe used ltQC to choose something: ComBat with `COMBAT_MEAN_ONLY`/`COMBAT_PAR_PRIOR=auto`, `basis=hybrid` validation of a samples fit, `drift=auto`'s samples tier, or a WaveICA search evaluated on ltQC. ltQC is never used to *fit* a correction, but when it's used to *select* one, that recipe's ltQC metrics (and `score`, when it comes from the ltQC) are optimistic compared with recipes that never looked at ltQC. The log lists these recipes under the table when the QC columns come from the ltQC |
-| `n_values_floored`, `n_values_reverted` | Values floored because a method produced non-positive output; features ComBat could not correct and reverted |
+| `n_values_nonpositive`, `pct_values_nonpositive` | Values the correction made zero, negative or non-finite (floored, or replaced by SERRF, TIGER or QC-RSC), as a count and as % of all values |
+| `n_values_reverted` | Features ComBat could not correct and reverted |
 
 **Held-out sQC check.** Without ltQC, the QC columns come from the sQC the recipes were fitted on. When you compare recipes on such data, turn on the held-out check: `QC_HOLDOUT_FOLDS=5` (in the GUI: the box under the recipes, shown unless there is an ltQC in every batch). The log reminds you when it would apply. The sQC are split into k groups, interleaved along the run within each batch. Each group in turn is relabelled as samples, so no step fits on it, the recipe is rerun, and the group's corrected values are kept. Every sQC is thus corrected by a fit that never saw it. The samples' side of the D-ratio and `sample_RSD` come from the same refits (median over them), so both sides of the ratio come from the same fits. `uncorrected` and `none:none:none` fit nothing, so their held-out values are their raw values. The outputs still come from the fit on all sQC. It costs k extra fits per recipe (without RF imputation); each fit has 1/k fewer sQC, so a batch near `DRIFT_MIN_QC_NONLINEAR` may get a simpler fit in the check than in the output. Only with `QC_REFERENCE=QC`: with sQC pools made per batch, the ltQC are the held-out check. If the data has ltQC too, the QC columns come from the held-out sQC, which cover every batch with sQC; the ltQC metrics are in `method_comparison_all.csv`.
 
@@ -700,13 +701,13 @@ Applied before correction, in order:
 3. QC/ltQC sample quality check — removes individual QC or ltQC samples with feature detection rate below `MIN_QC_SAMPLE_DETECTION` (e.g. empty injections, failed runs)
 4. Biological sample quality check — removes biological samples with feature detection rate below `MIN_SAMPLE_DETECTION` (failed injections; not an outlier test)
 5. QC/ltQC multivariate outlier check — removes individual QC or ltQC samples that are PCA-space distance outliers relative to their own batch's other samples of the same group (`QC_OUTLIER_MAD_K`; disabled by setting to `0`). Catches a sample that detects fine but has an anomalous intensity profile (contamination, carryover, a degrading/recovering column)
-6. Batch rules — flags a whole batch if its median missingness per biological sample is more than `BATCH_MISSING_MAD_K` MADs above the median across batches, if it lost more than `MAX_BATCH_REMOVED_FRAC` of its injections (in steps 3–5, or before import: `exclude_for_downstream`, `IN_SAMPLE_QC`, or missing from the feature table; off by default), or if fewer than `MIN_BATCH_SAMPLES` biological samples are left. Flagged batches are removed unless `BATCH_QC_REMOVE=FALSE`. This runs before the detection-based feature filters, so a bad batch is gone before it can remove features
+6. Batch rules — flags a whole batch if its median missingness per biological sample is more than `BATCH_MISSING_MAD_K` MADs above the median across batches, or if fewer than `MIN_BATCH_SAMPLES` biological samples are left. Flagged batches are removed unless `BATCH_QC_REMOVE=FALSE`. This runs before the detection-based feature filters, so a bad batch is gone before it can remove features
 7. QC detection — removes features not detected in ≥ `QC_DETECTION_LIMIT` of QC samples (in steps 7–12, gap-filled values count as detected)
 8. Sample detection — removes features not detected in ≥ `SAMPLE_DETECTION_LIMIT` of biological samples
 9. Zero variance — removes features with no variation across samples
 10. Per-batch presence — removes features with fewer than `MIN_BATCH_DETECTION` non-missing values (detected or gap-filled) in any batch
 11. Per-batch detection (fraction) — removes features detected in less than `MIN_BATCH_DETECTION_FRAC` of a batch's injections (QC included), in more than (1 − `MIN_BATCH_PASS_FRAC`) of batches (disabled by default)
-12. QC-RSD filter — removes features whose QC robust RSD (MAD/median) exceeds `QC_RSD_FILTER` in ≥ 50% of the batches where it can be evaluated (disabled by default)
+12. sQC above every sample — removes features whose sQC median is above the highest sample in every batch (`QC_ABOVE_SAMPLES_FILTER`). Each batch is compared to its own sQC, or to the study-wide sQC median if it has fewer than 2 sQC values, and needs ≥ 2 sample values to count. Every batch, not a majority: with one study pool, a compound found only in some batches' samples is above the samples of the other batches. Raw values, before correction, where a QC fit would carry these features into the samples
 
 Sample removals are listed per batch in `batch_summary.csv`; feature counts after each step are in `prefilter_log.csv`.
 

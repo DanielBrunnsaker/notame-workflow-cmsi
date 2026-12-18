@@ -31,7 +31,7 @@ run() {  # run <output folder> <input env vars...>
     -v "$WORK/data:/data" -v "$WORK/$out:/processed" \
     "$@" -e PROJECT_FOLDER=/processed \
     -e COLUMN=RP -e POLARITY=POS -e N_CORES=2 -e SAVE_PRE_CORRECTION_PLOTS=FALSE \
-    -e QC_RSD_FILTER=0.8 -e QC_REFERENCE=ltQC \
+    -e QC_REFERENCE=ltQC \
     -e CORRECTION_METHODS="none:none:none,loess:hybrid:combat,auto:qc:limma" \
     "$IMAGE"
 }

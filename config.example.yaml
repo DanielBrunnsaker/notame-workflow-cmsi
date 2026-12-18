@@ -31,6 +31,7 @@ QC_DETECTION_LIMIT: 0.70
 SAMPLE_DETECTION_LIMIT: 0.20
 RSD_THRESHOLD: 0.30
 QC_REFERENCE: QC        # ltQC if the sQC pool is prepared per batch (see README)
+# QC_ABOVE_SAMPLES_FILTER: FALSE  # if the sQC is not a pool of these samples (e.g. reference plasma)
 # QC_HOLDOUT_FOLDS: 5     # no ltQC: compare recipes on held-out sQC (5 extra fits per recipe)
 NORMALIZATION: none
 SEED: 42                 # same seed + input + settings = same results

@@ -444,14 +444,38 @@ correct_pmp_qcrsc <- function(data, min_qc = 4L) {
     diag_nonpositive(combined, "after restore")
   }
 
-  # pmp sets non-positive results to NA (imputed below like other gaps); a
-  # fit of exactly zero still gives Inf, floored here.
+  fix <- pmp_restore_gaps(assay(combined, 1), orig_mat, obs_mask, cd$QC == "QC",
+                          as.character(cd$Batch), min_qc)
+  if (fix$n_raw > 0)
+    message("  ", fix$n_raw, " measured value(s) left uncorrected: their feature has < ", min_qc,
+            " measured sQC in that batch, where pmp gives NA")
+  assay(combined, 1, withDimnames = FALSE) <- fix$mat
   combined <- clamp_nonpositive(combined, "after QC-RSC")
 
   message("==> Imputation (RF on corrected data)")
   combined <- rf_impute_corrected(combined, obs_mask)
 
-  list(pre = combined, post = combined, obs_mask = obs_mask)
+  list(pre = combined, post = combined, obs_mask = obs_mask, n_nonpositive = fix$n_nonpositive)
+}
+
+# pmp's QCRSC() output `out` vs its input `orig` (features x injections).
+# pmp (sbcWrapper()) returns NA for a feature's whole batch when that batch has
+# < min_qc measured sQC values for it: those measured values go back to raw,
+# as the drift fits leave a feature with too few sQC (imputing them would
+# replace real measurements). pmp also turns results <= 0 into NA: those
+# become 0 and, with any Inf from a fit of exactly zero, are floored by the
+# caller like every method's non-positive output. Returns list(mat, n_raw,
+# n_nonpositive).
+pmp_restore_gaps <- function(out, orig, obs_mask, is_qc, batch, min_qc) {
+  few_qc <- matrix(FALSE, nrow(out), ncol(out))
+  for (b in unique(batch))
+    few_qc[, batch == b] <- rowSums(!is.na(orig[, is_qc & batch == b, drop = FALSE])) < min_qc
+  lost     <- obs_mask & is.na(out)
+  keep_raw <- lost & few_qc
+  out[keep_raw] <- orig[keep_raw]
+  out[lost & !few_qc] <- 0
+  list(mat = out, n_raw = sum(keep_raw),
+       n_nonpositive = sum(obs_mask & (!is.finite(out) | out <= 0)))
 }
 
 # batchCorr fits a batch only between its first and last sQC. Injections

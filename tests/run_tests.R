@@ -45,18 +45,22 @@ mat <- rbind(c(100, 200, NA,  5,  5, 1e6),
 keep <- low_intensity_keep(make_se(mat, c("QC", "QC", "QC", "Sample", "Sample", "ltQC"), rep("B1", 6)), cutoff = 120)
 check("LOW_INT_FILTER judges the median measured sQC value only", identical(unname(keep), c(TRUE, FALSE, FALSE, FALSE)))
 
-# ── QC_RSD_FILTER ───────────────────────────────────────────────────────────
-type  <- c("QC", "QC", "QC", "Sample", "QC", "QC", "QC", "Sample", "Sample", "Sample")
-batch <- c(rep("A", 4), rep("B", 4), rep("C", 2))  # C has no QC: not evaluable
+# ── QC_ABOVE_SAMPLES_FILTER ─────────────────────────────────────────────────
+# Batch C has no sQC: compared to the study-wide sQC median (1000 for artefact).
+type  <- c("QC", "QC", "Sample", "Sample", "QC", "QC", "Sample", "Sample", "Sample", "Sample")
+batch <- c(rep("A", 4), rep("B", 4), rep("C", 2))
 mat <- rbind(
-  good  = c(100, 101, 99, 50, 100, 102, 98, 50, 50, 50),
-  noisy = c(100, 300, 20, 50, 100, 400, 10, 50, 50, 50),
-  half  = c(100, 300, 20, 50, 100, 101, 99, 50, 50, 50)   # fails in 1 of 2 evaluable batches
+  artefact = c(1000, 1100, 100, 120,  900, 1000,  90, 110,   80,  100),
+  subset   = c( 200,  220, 500,  50,  200,  210,  10,  12,   10,   12),  # real only in A's samples
+  qcless   = c(1000, 1100, 100, 120,  900, 1000,  90, 110, 3000, 2000),  # real only in C's samples
+  normal   = c( 100,  110,  80, 150,  100,  105,  70, 130,   90,  120),
+  no_sqc   = c(  NA,   NA, 100, 120,   NA,   NA,  90, 110,   80,  100)
 )
-keep <- qc_rsd_filter_keep(make_se(mat, type, batch), threshold = 0.2)
-check("QC_RSD_FILTER keeps a stable feature",                    keep[1])
-check("QC_RSD_FILTER removes a feature failing everywhere, despite a QC-less batch", !keep[2])
-check("QC_RSD_FILTER removes a feature failing in 50% of evaluable batches",        !keep[3])
+keep <- qc_above_samples_keep(make_se(mat, type, batch))
+check("QC_ABOVE_SAMPLES_FILTER removes a feature above every sample in every batch", !keep[1])
+check("QC_ABOVE_SAMPLES_FILTER keeps features with a sample above the pool in any batch, QC-less ones too",
+      all(keep[2:4]))
+check("QC_ABOVE_SAMPLES_FILTER keeps a feature with no sQC values", keep[5])
 
 # Per-batch filter attribution: f1 fails in B3 only, f2 in B1 and B3.
 fail <- cbind(B1 = c(FALSE, TRUE, FALSE), B2 = c(FALSE, FALSE, FALSE), B3 = c(TRUE, TRUE, FALSE))
@@ -75,16 +79,17 @@ g <- batch_drop_gain(cbind(B1 = c(TRUE, TRUE, FALSE), B2 = c(TRUE, TRUE, FALSE),
 check("batch_drop_gain finds batches that only help together",
       identical(g$features_regained, c(0L, 2L)) && g$features_kept[2] == 3L)
 
-# Batch rules: B6 misses 70% of values vs ~20% elsewhere, B2 lost 20 of 32
-# injections, B5 has only 5 samples.
+# Batch rules: B6 misses 70% of values vs ~20% elsewhere, B5 has only 5
+# samples. B2 lost 20 of 32 injections: reported, not a rule.
 nb    <- c(B1 = 12, B2 = 12, B3 = 12, B4 = 12, B5 = 5, B6 = 12)
 batch <- rep(names(nb), nb)
 present <- sapply(c(B1 = 8, B2 = 7, B3 = 8, B4 = 9, B5 = 8, B6 = 3)[batch], function(n) seq_len(10) <= n)
 se    <- make_se(ifelse(present, 1, NA), rep("Sample", length(batch)), batch)
-bt <- batch_qc_table(se, c(B2 = 20L, B3 = 2L), max_removed_frac = 0.5)
-check("batch rules flag high missingness (B6), too many removed (B2, when switched on), too few samples (B5)",
-      identical(bt$Batch[!is.na(bt$flag_reason)], c("B2", "B5", "B6")))
-bt <- batch_qc_table(se, c(B2 = 20L, B3 = 2L), mad_k = 0, max_removed_frac = 1, min_samples = 0)
+bt <- batch_qc_table(se, c(B2 = 20L, B3 = 2L))
+check("batch rules flag high missingness (B6) and too few samples (B5), and report B2's removals",
+      identical(bt$Batch[!is.na(bt$flag_reason)], c("B5", "B6")) &&
+        bt$removed_frac[bt$Batch == "B2"] == round(20 / 32, 3))
+bt <- batch_qc_table(se, c(B2 = 20L, B3 = 2L), mad_k = 0, min_samples = 0)
 check("batch rules: each rule can be switched off", all(is.na(bt$flag_reason)))
 
 # ── Drift correction ────────────────────────────────────────────────────────
@@ -396,10 +401,26 @@ if (requireNamespace("TIGERr", quietly = TRUE)) {
   lvl   <- exp(rnorm(24 * 2, 0, 0.1)) * ifelse(batch == "B", 2, 1)
   mat   <- outer(exp(rnorm(12, 8)), lvl) * exp(matrix(rnorm(12 * 48, 0, 0.02), 12))
   se    <- make_se(mat, type, batch, c(1:24, 1:24))
-  m <- assay(suppressMessages(tiger_correct(se, min_qc = 5, min_qc_coverage = 0)), 1)
+  tg <- suppressMessages(tiger_correct(se, min_qc = 5, min_qc_coverage = 0))
+  m  <- assay(tg, 1)
   check("tiger: the study-wide sQC target removes the batch offset",
         abs(median(m[, batch == "B"] / rowMeans(m[, batch == "A"])) - 1) < 0.1)
+  check("tiger: reports how many values it replaced (none here)", identical(metadata(tg)$n_nonpositive, 0L))
 }
+
+# ── pmp QC-RSC gaps (no pmp needed) ─────────────────────────────────────────
+# min_qc = 2. f1: batch A has 2 sQC, pmp's NA at the sample is a result <= 0
+# (floored, counted); batch B has 1 sQC, so pmp blanked it: back to raw.
+# f2 has 1 measured sQC per batch: all its measured values back to raw, gaps stay NA.
+orig <- rbind(c(10, 11, 12, 20, 21, 22),
+              c(10, NA, 12, 20, 21, NA))
+out  <- rbind(c(10, 10, NA, NA, NA, NA),
+              c(NA, NA, NA, NA, NA, NA))
+fix <- pmp_restore_gaps(out, orig, !is.na(orig), c(TRUE, TRUE, FALSE, TRUE, FALSE, FALSE),
+                        rep(c("A", "B"), each = 3), min_qc = 2)
+check("pmp: values blanked for too few sQC go back to raw, gaps stay NA",
+      identical(fix$mat, rbind(c(10, 10, 0, 20, 21, 22), c(10, NA, 12, 20, 21, NA))) && fix$n_raw == 7)
+check("pmp: a result pmp set to NA for being <= 0 is counted", fix$n_nonpositive == 1)
 
 # ── batch=waveica ───────────────────────────────────────────────────────────
 if (requireNamespace("WaveICA", quietly = TRUE)) {

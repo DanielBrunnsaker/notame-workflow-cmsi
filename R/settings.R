@@ -32,7 +32,6 @@ MIN_SAMPLE_DETECTION | Sample and batch removal | advanced | all | number | Min 
 QC_OUTLIER_MAD_K | Sample and batch removal | advanced | all | number | QC outlier cutoff (MADs) | Remove a QC/ltQC that is a PCA outlier within its batch, at median + K x MAD (0 = off)
 QC_OUTLIER_MIN_N | Sample and batch removal | advanced | all | number | Min QC in a batch for the outlier check | Min samples of a group in a batch for the outlier check
 BATCH_MISSING_MAD_K | Sample and batch removal | advanced | all | number | Batch missingness cutoff (MADs) | Flag a batch whose missingness is more than K MADs above the median batch (0 = off)
-MAX_BATCH_REMOVED_FRAC | Sample and batch removal | advanced | all | number | Max share of a batch removed | Flag a batch that lost more than this fraction of its injections (1 = off)
 MIN_BATCH_SAMPLES | Sample and batch removal | advanced | all | number | Min samples left in a batch | Flag a batch with fewer biological samples left (0 = off)
 BATCH_QC_REMOVE | Sample and batch removal | main | all | bool | Remove flagged batches | TRUE removes flagged batches; FALSE only reports them
 BLANK_RATIO | Feature filters | main | all | number | Blank filter ratio | Remove features with mean(Sample) <= ratio x mean(solvent blank); empty = off
@@ -42,7 +41,7 @@ SAMPLE_DETECTION_LIMIT | Feature filters | advanced | all | number | Min detecti
 MIN_BATCH_DETECTION | Feature filters | advanced | all | number | Min values in every batch | Min values a feature needs in every batch (0 = off)
 MIN_BATCH_DETECTION_FRAC | Feature filters | advanced | all | number | Min detection rate per batch | Min fraction of each batch's injections (QC included) a feature must be detected in (0 = off)
 MIN_BATCH_PASS_FRAC | Feature filters | advanced | all | number | Share of batches that must pass | Share of batches that must pass MIN_BATCH_DETECTION_FRAC
-QC_RSD_FILTER | Feature filters | advanced | all | number | Max sQC RSD before correction | Remove features with sQC RSD above this before correction; empty = off
+QC_ABOVE_SAMPLES_FILTER | Feature filters | main | all | bool | Remove features higher in sQC than in every sample | TRUE removes features whose sQC median is above every sample in every batch (artefacts of the sQC). Set FALSE if the sQC is not a pool of these samples, e.g. reference plasma
 RSD_THRESHOLD | Output filters | main | all | number | RSD cutoff for the filtered outputs | RSD cutoff for the _rsdXX and _batchrsdXX outputs
 D_RATIO_THRESHOLD | Output filters | advanced | all | number | D-ratio cutoff for the filtered outputs | D-ratio cutoff, applied with RSD_THRESHOLD (0 = off)
 DRIFT_MIN_QC_PER_BATCH | Drift correction | main | drift:any batch:pmp_qcrsc batch:tiger | number | Min sQC per batch | Min sQC a batch needs for a QC-based drift fit

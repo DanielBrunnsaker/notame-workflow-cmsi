@@ -65,6 +65,8 @@ serrfR <- function(train,
     function(j, all, batch., sampleType., num, corrs_train, corrs_target) {
 
       normalized <- rep(0, ncol(all))
+      replaced   <- logical(ncol(all))  # made negative or non-finite, then replaced (for the report)
+      neg        <- function(x) (x < 0) %in% TRUE
 
       for (b in levels(batch.)) {
         e_current_batch <- all[, batch. %in% b, drop = FALSE]
@@ -152,6 +154,7 @@ serrfR <- function(train,
           ((pred_test + samp_mean_local) / samp_median_global)
 
         # Clamp sample negatives to raw before rescaling (original line 855)
+        rep_b <- !train_idx & neg(norm)
         norm[!train_idx][norm[!train_idx] < 0] <-
           e_current_batch[j, !train_idx][norm[!train_idx] < 0]
 
@@ -162,6 +165,7 @@ serrfR <- function(train,
           (median(norm[!train_idx], na.rm = TRUE) / samp_median_global)
 
         # Replace non-finite with tiny noise (original line 863)
+        rep_b <- rep_b | !is.finite(norm)
         norm[!is.finite(norm)] <- rnorm(
           sum(!is.finite(norm)),
           sd = sd(norm[is.finite(norm)], na.rm = TRUE) * 0.01
@@ -173,40 +177,51 @@ serrfR <- function(train,
           (e_current_batch[j, !train_idx] -
              (pred_test + samp_mean_local - samp_median_global))[
                norm[!train_idx] %in% out]
+        rep_b <- rep_b | (!train_idx & neg(norm))
         norm[!train_idx][norm[!train_idx] < 0] <-
           e_current_batch[j, !train_idx][norm[!train_idx] < 0]
 
         normalized[batch. %in% b] <- norm
+        replaced[batch. %in% b]   <- rep_b
       }
 
-      normalized
+      c(normalized, replaced)
     },
     all, batch., sampleType., num, corrs_train, corrs_target
   )
 
-  normed <- t(pred)
+  n_inj    <- ncol(all)
+  normed   <- t(pred[seq_len(n_inj), , drop = FALSE])
+  replaced <- t(pred[n_inj + seq_len(n_inj), , drop = FALSE]) > 0
 
   # Post-process: replace any remaining NAs / negatives (original lines 920-935)
-  fix_negatives <- function(m) {
+  fix_negatives <- function(m, rep) {
     for (i in seq_len(nrow(m))) {
       ok <- !is.na(m[i, ])
       if (sum(ok) == 0) next
       mn_pos <- min(m[i, ok], na.rm = TRUE)
       sd_pos <- sd(m[i, ok], na.rm = TRUE) * 0.1
       na_idx <- which(is.na(m[i, ]))
-      if (length(na_idx) > 0)
+      if (length(na_idx) > 0) {
         m[i, na_idx] <- rnorm(length(na_idx), mean = mn_pos, sd = sd_pos)
+        rep[i, na_idx] <- TRUE
+      }
       neg_idx <- which(m[i, ] < 0)
-      if (length(neg_idx) > 0)
+      if (length(neg_idx) > 0) {
         m[i, neg_idx] <- runif(1) * min(m[i, m[i, ] > 0], na.rm = TRUE)
+        rep[i, neg_idx] <- TRUE
+      }
     }
-    m
+    list(m = m, rep = rep)
   }
 
-  normed_train  <- fix_negatives(normed[, sampleType. == "qc",     drop = FALSE])
-  normed_target <- fix_negatives(normed[, sampleType. == "sample",  drop = FALSE])
+  is_qc  <- sampleType. == "qc"
+  train  <- fix_negatives(normed[, is_qc, drop = FALSE],  replaced[, is_qc, drop = FALSE])
+  target <- fix_negatives(normed[, sampleType. == "sample", drop = FALSE],
+                          replaced[, sampleType. == "sample", drop = FALSE])
 
-  list(normed_train = normed_train, normed_target = normed_target)
+  list(normed_train = train$m, normed_target = target$m,
+       replaced_train = train$rep, replaced_target = target$rep)
 }
 
 
@@ -314,6 +329,17 @@ correct_serrf <- function(data, num = 10, n_cores = available_cores()) {
 
   assay(combined, 1, withDimnames = FALSE) <- e_new
 
+  # Measured values SERRF made negative or non-finite and replaced itself
+  # (raw value, or a small positive one); reported with the floored values.
+  replaced <- matrix(FALSE, nrow(e_new), ncol(e_new))
+  replaced[, qc_idx]   <- res_samp$replaced_train
+  replaced[, samp_idx] <- res_samp$replaced_target
+  if (!is.null(e_ltqc_corr)) replaced[, ltqc_idx] <- res_ltqc$replaced_target
+  n_nonpositive <- sum(replaced & obs_mask)
+  if (n_nonpositive > 0)
+    message("  SERRF made ", n_nonpositive, " measured value(s) negative or non-finite; ",
+            "replaced as the original SERRF does (raw value or a small positive value)")
+
   # Stop SERRF cluster before RF imputation so its idle workers
   # don't compete with doParallel workers for memory and processes
   parallel::stopCluster(cl)
@@ -322,5 +348,5 @@ correct_serrf <- function(data, num = 10, n_cores = available_cores()) {
   message("==> Imputation (RF on corrected data)")
   combined <- rf_impute_corrected(combined, obs_mask)
 
-  list(pre = combined, post = combined, obs_mask = obs_mask)
+  list(pre = combined, post = combined, obs_mask = obs_mask, n_nonpositive = n_nonpositive)
 }
