@@ -14,13 +14,21 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 # Annotation columns for the results' Feature_metadata sheet; NA where the
-# input has none.
-ANNOTATION_COLS <- c("Metabolite_name", "Adduct_type", "Fill_pct", "SN_average")
+# input has none. After the name: its identity and the evidence behind it
+# (MSDIAL only, see MSDIAL_ANNOTATION_COLUMNS), then peak quality.
+ANNOTATION_COLS <- c("Metabolite_name", "Adduct_type", "Formula", "Ontology", "InChIKey", "SMILES",
+                     "MSMS_assigned", "MSMS_matched", "RT_matched", "Total_score", "Dot_product",
+                     "Reverse_dot_product", "Matched_peaks_pct", "Reference_Mz", "Reference_RT",
+                     "Manually_annotated", "Fill_pct", "SN_average")
 
-standard_annotations <- function(feature_ids, metabolite_name = NA_character_, adduct_type = NA_character_,
-                                 fill_pct = NA_real_, sn_average = NA_real_) {
-  data.frame(Feature_ID = feature_ids, Metabolite_name = metabolite_name, Adduct_type = adduct_type,
-             Fill_pct = fill_pct, SN_average = sn_average, stringsAsFactors = FALSE)
+# Feature_ID + ANNOTATION_COLS; `...` gives values by column name, the rest are NA.
+standard_annotations <- function(feature_ids, ...) {
+  vals <- list(...)
+  unknown <- setdiff(names(vals), ANNOTATION_COLS)
+  if (length(unknown) > 0) stop("Not annotation columns: ", paste(unknown, collapse = ", "))
+  out <- data.frame(Feature_ID = feature_ids, stringsAsFactors = FALSE)
+  for (col in ANNOTATION_COLS) out[[col]] <- if (is.null(vals[[col]])) rep_len(NA, length(feature_ids)) else vals[[col]]
+  out
 }
 
 # Empty exclusion table (intermediates/excluded_samples.csv). `type` is the

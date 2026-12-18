@@ -175,7 +175,7 @@ xcms_to_notame <- function(feature_table_csv, sample_sheet_xlsx, out_xlsx,
   message("(mode: ", mode_name, ", ", nrow(ft), " features, ", length(sample_cols), " samples)")
 
   # XCMS has no metabolite names, adducts or S/N, only Fill_pct.
-  annot_df <- standard_annotations(feature_ids, fill_pct = fill_pct)
+  annot_df <- standard_annotations(feature_ids, Fill_pct = fill_pct)
 
   detected <- if (is.null(detected_table_csv)) NULL else
     read_detected_table(detected_table_csv, ft$feature, sample_cols, feature_ids, col_ids)

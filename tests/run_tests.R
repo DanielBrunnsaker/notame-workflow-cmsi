@@ -269,6 +269,29 @@ check("both converters return the same shape",
       identical(colnames(res$excluded), colnames(res_x$excluded)) && nrow(res$excluded) == 0 &&
       is.null(res$detected) && is.matrix(res_x$detected))
 
+# ── MSDIAL annotation evidence ──────────────────────────────────────────────
+hdr4 <- c("Alignment ID", "MS/MS matched", "RT matched", "Total score", "Dot product", "Fragment presence %", "INCHIKEY")
+ev4  <- suppressMessages(msdial_annotation_evidence(
+  data.frame(c("1", "2"), c("True", "False"), c("False", "False"), c("85,2", "null"), c("0.9", ""),
+             c("80", "0"), c("ABC", "null")), hdr4))
+check("MSDIAL 4 evidence: TRUE/FALSE, numbers (decimal comma, null) and text are parsed",
+      identical(ev4$MSMS_matched, c(TRUE, FALSE)) && identical(ev4$Total_score, c(85.2, NA)) &&
+        identical(ev4$Matched_peaks_pct, c(80, 0)) && identical(ev4$InChIKey, c("ABC", NA)))
+ev5 <- suppressMessages(msdial_annotation_evidence(data.frame(1, "0.7", "55"),
+                                                   c("Alignment ID", "Weighted dot product", "Matched peaks percentage")))
+check("MSDIAL 5 and 4 column names give the same output columns",
+      identical(ev5$Dot_product, 0.7) && identical(ev5$Matched_peaks_pct, 55))
+# A cluster representative without a name takes its best-supported member's
+# annotation (MS/MS matched beats a higher score without it), evidence included.
+ann <- standard_annotations(c("f1", "f2", "f3"), Metabolite_name = c("Unknown", "Weak", "Strong"),
+                            MSMS_matched = c(NA, FALSE, TRUE), Total_score = c(NA, 90, 70))
+se  <- make_se(matrix(1, 3, 2), c("Sample", "Sample"), c("B1", "B1"))
+rowData(se)$Cluster_features <- "f1;f2;f3"
+res_ann <- resolve_annotations(se, ann)
+check("cluster representative takes the MS/MS-matched member's name and evidence",
+      res_ann$Metabolite_name[1] == "Strong" && isTRUE(res_ann$MSMS_matched[1]) &&
+        res_ann$Annotation_source[1] == "Cluster member (f3)" && res_ann$Metabolite_name[2] == "Weak")
+
 # ── MSDIAL sample info: sample list, or MSDIAL's own rows above the header ──
 # The same synthetic data, with column headers that don't follow the file-name
 # convention, plus two class-average columns (as MSDIAL exports them).

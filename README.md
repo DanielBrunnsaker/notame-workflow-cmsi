@@ -161,6 +161,7 @@ The pipeline takes one of two inputs. Set the variables of one of them
 | Detected vs gap-filled values | not available: every value counts as detected | `IN_DETECTED_TABLE` |
 | Samples left out before import | `IN_SAMPLE_LIST` rows with no column in the export | `exclude_for_downstream`, the `IN_SAMPLE_QC` rule, no column in the feature table |
 | `Metabolite_name`, `Adduct_type`, `SN_average` | from the export | empty |
+| Annotation evidence (`MSMS_matched`, `Total_score`, ...) | from the export | empty |
 | `Fill_pct` | the export's `Fill %` | from `npeaks` |
 
 Drift correction works within each batch; the plots use one run order across the whole study, built as in the table.
@@ -195,7 +196,22 @@ docker run --rm \
 **`IN_XLSX`** is an MSDIAL alignment export (.xlsx). The header row is the one
 starting with `Alignment ID`; `Average Rt(min)` and `Average Mz` are required,
 and `Metabolite name`, `Adduct type`, `Fill %` and `S/N average` are carried
-into the output when present.
+into the output when present. So is the evidence behind each annotation, as
+the export gives it (the log lists the columns it didn't find):
+
+| Output column | MSDIAL column |
+|---|---|
+| `Formula`, `Ontology`, `InChIKey`, `SMILES` | `Formula`, `Ontology`, `INCHIKEY`, `SMILES` |
+| `MSMS_assigned` | `MS/MS assigned`: the feature has an MS/MS spectrum |
+| `MSMS_matched`, `RT_matched` | `MS/MS matched`, `RT matched`: the annotation's spectrum and RT match the library entry |
+| `Total_score` | `Total score` |
+| `Dot_product`, `Reverse_dot_product` | `Weighted dot product` (MSDIAL 4: `Dot product`), `Reverse dot product` |
+| `Matched_peaks_pct` | `Matched peaks percentage` (MSDIAL 4: `Fragment presence %`) |
+| `Reference_Mz`, `Reference_RT` | `Reference m/z`, `Reference RT` of the library entry |
+| `Manually_annotated` | `Manually modified for annotation` |
+
+An annotation without `MSMS_matched` rests on m/z (and RT, if `RT_matched`)
+alone. MSDIAL writes `null` for a score it never computed; that is empty here.
 
 Which columns are samples, and their type, batch and injection order, come
 from the first of these that applies:
@@ -370,8 +386,8 @@ listed with its reason in `intermediates/excluded_samples.csv` and in the log:
 no column in the feature table. The pipeline's own later removals (detection
 rate, QC outliers) are in the log and counted per batch in `batch_summary.csv`.
 
-XCMS produces no metabolite annotations, so `Metabolite_name`, `Adduct_type`
-and `SN_average` are empty in the output; `Fill_pct` is `npeaks` (the number of
+XCMS produces no metabolite annotations, so `Metabolite_name`, `Adduct_type`,
+`SN_average` and the annotation evidence columns are empty in the output; `Fill_pct` is `npeaks` (the number of
 samples where the feature was detected) as a percentage of the samples.
 
 ## Choosing methods
@@ -688,7 +704,7 @@ Each `results*.xlsx` workbook contains:
 | Sheet | Contents |
 |---|---|
 | `Peak_table` | Feature abundance matrix (rows = features, columns = samples) |
-| `Feature_metadata` | The same columns for every input: `Feature_ID`, `Average_Mz`, `Average_Rt_min`, the annotations `Metabolite_name`, `Adduct_type`, `Fill_pct`, `SN_average` (empty where the input has none — see [Input](#input)), `Annotation_source` (the feature itself, or the cluster member a name was taken from), then the QC metrics after correction, from measured values only: `RSD` (SD/mean) and `RSD_r` (MAD/median) of all sQC, `D_ratio`/`D_ratio_r`, per-batch sQC `RSD_r_<batch>`, and with `QC_REFERENCE=ltQC` also `ltQC_RSD_r`, `ltQC_D_ratio_r` and `D_ratio_r_<batch>`. The `_rsdXX` files filter on `RSD_r` (`ltQC_RSD_r` with `QC_REFERENCE=ltQC`), the `_batchrsdXX` files on `RSD_r_<batch>` |
+| `Feature_metadata` | The same columns for every input: `Feature_ID`, `Average_Mz`, `Average_Rt_min`, the annotations `Metabolite_name`, `Adduct_type`, their identity and evidence (`Formula` … `Manually_annotated`, see [MSDIAL export](#msdial-export)), `Fill_pct`, `SN_average` (empty where the input has none — see [Input](#input)), `Annotation_source` (the feature itself, or the cluster member a name and its evidence were taken from: the best supported one, MS/MS match first, then RT match, then `Total_score`), then the QC metrics after correction, from measured values only: `RSD` (SD/mean) and `RSD_r` (MAD/median) of all sQC, `D_ratio`/`D_ratio_r`, per-batch sQC `RSD_r_<batch>`, and with `QC_REFERENCE=ltQC` also `ltQC_RSD_r`, `ltQC_D_ratio_r` and `D_ratio_r_<batch>`. The `_rsdXX` files filter on `RSD_r` (`ltQC_RSD_r` with `QC_REFERENCE=ltQC`), the `_batchrsdXX` files on `RSD_r_<batch>` |
 | `Cluster_info` | Cluster ID, member features, cluster size, and MPA — only present in `results_clustered*.xlsx` workbooks |
 | `Settings` | All run parameters (resolved values), seed, pipeline commit, correction method, feature-set filter applied, and versions of all loaded packages |
 

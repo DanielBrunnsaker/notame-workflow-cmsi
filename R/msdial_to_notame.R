@@ -18,6 +18,50 @@
 # ─────────────────────────────────────────────────────────────────────────────
 MSDIAL_DATE_PREFIX <- "^\\d{4}-\\d{2}-\\d{2}_"
 
+# MSDIAL's identity and evidence columns for each annotation, by our column
+# name (ANNOTATION_COLS). Names as MSDIAL 5 writes them (LC-MS alignment
+# export), then the MSDIAL 4 name where it differs; the first present is used. TRUE/FALSE columns become logical, scores and
+# reference values numeric, as MSDIAL wrote them.
+MSDIAL_ANNOTATION_COLUMNS <- list(
+  Formula               = "Formula",
+  Ontology              = "Ontology",
+  InChIKey              = "INCHIKEY",
+  SMILES                = "SMILES",
+  MSMS_assigned         = "MS/MS assigned",
+  MSMS_matched          = "MS/MS matched",
+  RT_matched            = "RT matched",
+  Total_score           = "Total score",
+  Dot_product           = c("Weighted dot product", "Dot product"),
+  Reverse_dot_product   = "Reverse dot product",
+  Matched_peaks_pct     = c("Matched peaks percentage", "Fragment presence %"),
+  Reference_Mz          = "Reference m/z",
+  Reference_RT          = "Reference RT",
+  Manually_annotated    = "Manually modified for annotation"
+)
+MSDIAL_LOGICAL_COLS <- c("MSMS_assigned", "MSMS_matched", "RT_matched", "Manually_annotated")
+MSDIAL_NUMERIC_COLS <- c("Total_score", "Dot_product", "Reverse_dot_product", "Matched_peaks_pct",
+                         "Reference_Mz", "Reference_RT")
+
+# Named list of the MSDIAL_ANNOTATION_COLUMNS found in the export (`feat_rows`
+# under header `hdr`); the log lists those not found.
+msdial_annotation_evidence <- function(feat_rows, hdr) {
+  hdr <- trimws(hdr)
+  out <- list()
+  for (col in names(MSDIAL_ANNOTATION_COLUMNS)) {
+    j <- match(MSDIAL_ANNOTATION_COLUMNS[[col]], hdr)
+    j <- j[!is.na(j)][1]
+    if (is.na(j)) next
+    x <- trimws(as.character(feat_rows[[j]]))
+    out[[col]] <- if (col %in% MSDIAL_LOGICAL_COLS) as.logical(toupper(x))
+                  else if (col %in% MSDIAL_NUMERIC_COLS) suppressWarnings(as.numeric(gsub(",", ".", x)))
+                  else ifelse(x %in% c("", "null", "NA"), NA_character_, x)
+  }
+  missing <- setdiff(names(MSDIAL_ANNOTATION_COLUMNS), names(out))
+  message("MSDIAL annotation evidence: ", length(out), " of ", length(MSDIAL_ANNOTATION_COLUMNS), " columns found",
+          if (length(missing) > 0) paste0("; not in this export: ", paste(missing, collapse = ", ")) else "")
+  out
+}
+
 msdial_to_notame <- function(in_xlsx, out_xlsx, sample_type_rules = NULL, sample_list = NULL,
                              column = NULL, polarity = NULL) {
   qc_rules <- if (is.null(sample_type_rules)) DEFAULT_SAMPLE_TYPE_RULES else sample_type_rules
@@ -114,9 +158,11 @@ msdial_to_notame <- function(in_xlsx, out_xlsx, sample_type_rules = NULL, sample
   # An MSDIAL export doesn't say which values are gap-filled (detected = NULL).
   # Only sample-list rows missing from the export are left out before import.
   sn_col <- which(hdr == "S/N average")
-  annot_df <- standard_annotations(feature_ids, metabolite_name = name_vals, adduct_type = adduct_vals,
-                                   fill_pct = fill_vals,
-                                   sn_average = if (length(sn_col) == 1) parse_num(feat_rows[[sn_col]]) else NA_real_)
+  evidence <- msdial_annotation_evidence(feat_rows, hdr)
+  annot_df <- do.call(standard_annotations, c(list(feature_ids, Metabolite_name = name_vals,
+                                                   Adduct_type = adduct_vals, Fill_pct = fill_vals,
+                                                   SN_average = if (length(sn_col) == 1) parse_num(feat_rows[[sn_col]]) else NA_real_),
+                                              evidence))
 
   invisible(list(mode = mode_name, annotations = annot_df, detected = NULL, excluded = smp$excluded))
 }

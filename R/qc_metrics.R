@@ -17,7 +17,9 @@ build_peak_table <- function(se) {
 
 # annot_df rows (standard_annotations(), R/notame_format.R) matched to
 # rownames(se). A representative feature with no metabolite name takes the row
-# of its first annotated cluster member; Annotation_source records which.
+# (name and evidence) of its best-supported annotated cluster member: MS/MS
+# matched first, then RT matched, then the highest Total_score, then the
+# first. Annotation_source records which.
 resolve_annotations <- function(se, annot_df) {
   ids <- rownames(se)
   rd  <- as.data.frame(rowData(se), check.names = FALSE)
@@ -40,6 +42,8 @@ resolve_annotations <- function(se, annot_df) {
       member_rows <- annot_df[annot_df$Feature_ID %in% member_ids, , drop = FALSE]
       annotated   <- member_rows[is_annotated(member_rows[[name_col]]), , drop = FALSE]
       if (nrow(annotated) == 0) next
+      annotated   <- annotated[order(!(annotated$MSMS_matched %in% TRUE), !(annotated$RT_matched %in% TRUE),
+                                     -annotated$Total_score), , drop = FALSE]
       out[i, seq_len(ncol(annot_df))] <- annotated[1, ]
       out$Feature_ID[i]        <- id
       out$Annotation_source[i] <- paste0("Cluster member (", annotated$Feature_ID[1], ")")
